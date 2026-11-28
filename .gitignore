@@ -7,6 +7,8 @@ nango/__pycache__/
 **/.env
 !**/.env.example
 nango/
+Aquarius Academy/connections.json
+Gudasol/connections.json
 Shorts/
 Long Videos/
 Music Videos/source videos/**
@@ -29,3 +31,6 @@ Gudasol/**/*.mp4
 Gudasol/**/.qa-*/
 data/awaiting-short.txt
 data/hooks/
+ceo-desk/node_modules/
+ceo-desk/dist/
+nango/logs/

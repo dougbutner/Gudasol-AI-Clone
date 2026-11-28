@@ -21,7 +21,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 import edges
 import hooks
@@ -111,6 +111,40 @@ CLUSTER_GAP = 0.18
 
 def run(cmd, **kw):
     return subprocess.run(cmd, check=True, **kw)
+
+
+on_encode = None
+
+
+def encode(cmd, seconds, cwd):
+    if on_encode is None or seconds <= 0 or not cmd or cmd[0] != "ffmpeg":
+        run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd=str(cwd))
+        return
+    cmd = [cmd[0], cmd[1], "-progress", "pipe:1", "-nostats", *cmd[2:]]
+    err_path = Path(cwd) / "ffmpeg-err.txt"
+    with err_path.open("wb") as err:
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=err, text=True, cwd=str(cwd),
+        )
+        seen = -1
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            line = line.strip()
+            if not (line.startswith("out_time_ms=") or line.startswith("out_time_us=")):
+                continue
+            raw = line.split("=", 1)[1].strip()
+            if not raw.isdigit():
+                continue
+            frac = min(1.0, (int(raw) / 1_000_000) / seconds)
+            step = int(frac * 100)
+            if step == seen:
+                continue
+            seen = step
+            on_encode(frac)
+        code = proc.wait()
+    if code != 0:
+        err = err_path.read_text(encoding="utf-8", errors="replace")[-2000:] if err_path.is_file() else ""
+        raise subprocess.CalledProcessError(code, cmd, stderr=err)
 
 
 def probe_duration(path: Path) -> float:
@@ -1735,6 +1769,8 @@ def render_picture(
     src_w, src_h = probe_wh(video)
     duration = end - start
     enc = video_encoder()
+    fractal: Path | None = None
+    sacred: Path | None = None
     inputs = ["-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", str(video)]
     filters: list[str] = []
 
@@ -1851,6 +1887,10 @@ def render_picture(
                 last = "cut"
         filters.append(f"[{last}]copy[vout]")
 
+    if fractal or sacred:
+        plan.stats["fractal"] = str(fractal) if fractal else ""
+        plan.stats["sacred"] = str(sacred) if sacred else ""
+
     cmd = [
         "ffmpeg", "-y", *inputs,
         "-filter_complex", ";".join(filters),
@@ -1860,7 +1900,309 @@ def render_picture(
         "-t", f"{duration:.3f}",
         "-movflags", "+faststart", str(dest),
     ]
-    run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd=str(work))
+    encode(cmd, duration, work)
+
+
+END_CARD_LINES = (
+    "What will you find inside Aquarius Academy",
+    "Less carved rocks, more ancient wisdom . ",
+    "Collect your consciousness upgrade in skool.",
+    "Decode reality or Die.",
+    "Ancient keys, modern application. Medieval outfits optional. ",
+    "Go deeper than the algorithm in our skool.",
+    "Poupon your potential. Crossaint your cross. ",
+    "Doom scrolling to bloom souling. ",
+    "How can you know what they never taught you?",
+    "Join thousands cruising new waters of consciousness.",
+    "The initiation starts with a like. ",
+    "Connect the dots of ancient wisdom. Crayons provided.",
+    "Braced for the full transmission? Yeeeeeee",
+    "Master your mind, body, and spirit. Start yesterday.",
+    "Poke the button, enter the Academy.",
+    "Elevate your freak-win-see in our community.",
+    "Don't just watch. Practice inside our school.",
+    "Ancient knowledge, practical tools. ",
+    "Your path to self-mastery begins with curiosity.",
+    "Explore the 12 Pillars of Consciousness. Access open.",
+    "Wake up Neo. ",
+    "Join da skool ya bish.",
+    "Take the next step on the path. Enrollment open.",
+    "Sacred science made sexy smart. ",
+    "Are you in the Mystery School. Membership freemium.",
+    "Are you in the Aquarius Academy skool?",
+    "Come build awesome inside you, inside our Skool.",
+    "Tap roots with your tribe of seekers. ",
+    "Courses, forums, real fairys. Entry open.",
+    "Keep it 100-300 inside our Academy. ",
+    "Your seat in the Academy is warm. Join today.",
+    "Real sticky practices to rinse consciousness daily in our Skool.",
+    "F*ck noise, marry Skool, kill ego. ",
+    "Levels 1-300 free. Doors open.",
+    "Learn, practice, and teach with us. Join now.",
+    "Skool of Consciousness. Freemium enrollment open.",
+    "More courses free than other Skools. ",
+    "Ski pass or student pass to Aquarius Academy?",
+    "Shine light on fellow explorers of truth. Join today. ",
+    "Tiptoe into your curriculum at Aquarius Academy.",
+    "From insight into daily practice. Skool open.",
+    "Osmosis the full breakdown inside.",
+    "Walk the path together. More fun.",
+    "You < you in Aquarius Academy.",
+    "From ancient texts to undeniable proof. Alive yourself.",
+    "Alive yourself.",
+    "Alive your activation inside our Academy.",
+    "All are welcome at the gate. Fremium.",
+    "Continue the journey inside our Skool.",
+    "Join Aquarius Academy",
+    "Enter your Academy of the soul",
+    "Activate Your Activation",
+    "Crescendoing  Curriculum",
+    "Access Classes on Skool ",
+    "Kinda like a Jedi academy",
+    "Portal of Potential",
+    "Continue Inside Skool",
+    "Consciousness School for Humans",
+    "Enter the Academy",
+    "Plato started it, we kept it alive. ",
+    "Ancient Wisdom. Modern Access.",
+    "I doubt you'll make it pass level 400",
+    "Students start free",
+    "Aca = Academy",
+    "Step Your Next Step",
+    "Awaken the Awakening",
+    "Go Deeper Inside",
+    "Enter the Mystery School",
+    "Activate Your Mind",
+    "See you in the Aquarius Academy skool",
+    "Start Skoolin Today",
+    "Discover Your Path",
+    "Unlock Ancient Knowledge in modern Skool",
+    "Join Skool Tribe",
+    "The Skool Is Open",
+)
+END_CARD_ROLLS = (
+    "start free",
+    "free entry",
+    "free forever",
+    "Level 100-300 open",
+    "Level 100-300 free forever",
+    "Unwrap a scroll",
+    "mystery school",
+    "wiards welcome",
+    "witches welcome",
+    "go to url",
+)
+
+
+def make_end_card(
+    work: Path,
+    duration: float,
+    start: float,
+    logo_file: Path,
+    plan: FramingPlan | None,
+    layout: str | None,
+) -> tuple[Path, float] | None:
+    """1.5s card: centered art, center logo, name lines, one skool line, gold roll."""
+    tail = 1.5
+    if duration <= tail:
+        return None
+    stats = plan.stats if plan is not None else {}
+    fractal = Path(stats["fractal"]) if stats.get("fractal") else None
+    sacred = Path(stats["sacred"]) if stats.get("sacred") else None
+    if fractal is not None and not fractal.is_file():
+        fractal = None
+    if sacred is not None and not sacred.is_file():
+        sacred = None
+    if fractal is None and sacred is None:
+        fractal, sacred = pick_art_stack(f"end-{layout or ''}-{start:.2f}")
+    rng = random.Random(f"{layout or ''}|{start:.3f}|{duration:.3f}")
+    cta = rng.choice(END_CARD_LINES)
+    roll = rng.choice(END_CARD_ROLLS)
+    print(f"  end card {cta!r} | {roll!r}", flush=True)
+    art = build_art_backdrop(
+        tail, work / "end-art", f"end-{start:.2f}-{layout or ''}",
+        fractal=fractal, sacred=sacred,
+    )
+    mark = work / "logo-center.png"
+    prepare_logo(logo_file, mark, 500)
+    logo_im = Image.open(mark).convert("RGBA")
+    dummy = ImageDraw.Draw(Image.new("RGBA", (4, 4)))
+    purple = (75, 0, 130, 255)
+    made: list[tuple[Image.Image, int]] = []
+    for text, start_size, min_size, fill, stroke, stroke_px, max_w, wrap in (
+        ("Aquarius.Academy", 112, 72, WHITE, BLACK, 3, 980, False),
+        ("School of Consciousness", 78, 56, YELLOW, purple, 5, 860, False),
+        (cta, 54, 36, YELLOW, BLACK, 4, 940, True),
+        (roll, 44, 32, (255, 186, 40, 255), (48, 22, 0, 255), 2, 680, False),
+    ):
+        size = start_size
+        font = load_font(size)
+        lines = [text]
+        while True:
+            font = load_font(size)
+            full = dummy.textbbox((0, 0), text, font=font, stroke_width=stroke_px)
+            if full[2] - full[0] <= max_w:
+                lines = [text]
+                break
+            if wrap:
+                rest = text
+                lines = []
+                while rest:
+                    if dummy.textbbox((0, 0), rest, font=font, stroke_width=stroke_px)[2] <= max_w:
+                        lines.append(rest)
+                        break
+                    cut = len(rest)
+                    broke = False
+                    while cut > 1:
+                        cut -= 1
+                        if rest[cut] == " " and dummy.textbbox((0, 0), rest[:cut], font=font, stroke_width=stroke_px)[2] <= max_w:
+                            lines.append(rest[:cut])
+                            rest = rest[cut + 1 :]
+                            broke = True
+                            break
+                    if broke:
+                        continue
+                    cut = len(rest)
+                    while cut > 1 and dummy.textbbox((0, 0), rest[:cut], font=font, stroke_width=stroke_px)[2] > max_w:
+                        cut -= 1
+                    lines.append(rest[:cut])
+                    rest = rest[cut:]
+                widest = max(
+                    dummy.textbbox((0, 0), line, font=font, stroke_width=stroke_px)[2] for line in lines
+                )
+                if widest <= max_w and len(lines) <= 4:
+                    break
+            if size <= min_size:
+                break
+            size -= 2
+        pad = 28
+        measures = [dummy.textbbox((0, 0), line, font=font, stroke_width=stroke_px) for line in lines]
+        block_w = max(b[2] - b[0] for b in measures)
+        line_h = max(b[3] - b[1] for b in measures)
+        step = max(line_h, int(size * 0.92))
+        block_h = step * len(lines) + 6 * (len(lines) - 1)
+        canvas = Image.new("RGBA", (block_w + pad * 2, block_h + pad * 2), (0, 0, 0, 0))
+        shadow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+        sd = ImageDraw.Draw(shadow)
+        dd = ImageDraw.Draw(canvas)
+        yy = pad
+        for line, b in zip(lines, measures):
+            x = pad + (block_w - (b[2] - b[0])) // 2 - b[0]
+            y = yy - b[1]
+            sd.text((x + 5, y + 12), line, font=font, fill=(0, 0, 0, 210), stroke_width=stroke_px + 3, stroke_fill=(0, 0, 0, 190))
+            dd.text((x, y), line, font=font, fill=fill, stroke_width=stroke_px, stroke_fill=stroke)
+            yy += step + 6
+        canvas = Image.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(5)), canvas)
+        made.append((canvas, size))
+    brand_im, school_im, cta_im, shim_im = (item[0] for item in made)
+    school_size = made[1][1]
+    try:
+        sym_font = ImageFont.truetype("/System/Library/Fonts/Menlo.ttc", max(36, int(school_size * 0.95)), index=0)
+    except OSError:
+        sym_font = None
+    if sym_font is not None:
+        sym_stroke = 4
+        sb = dummy.textbbox((0, 0), "\u2695", font=sym_font, stroke_width=sym_stroke)
+        sp = 18
+        sym = Image.new("RGBA", (sb[2] - sb[0] + sp * 2, sb[3] - sb[1] + sp * 2), (0, 0, 0, 0))
+        sym_shadow = Image.new("RGBA", sym.size, (0, 0, 0, 0))
+        ImageDraw.Draw(sym_shadow).text(
+            (sp - sb[0] + 4, sp - sb[1] + 10), "\u2695", font=sym_font,
+            fill=(0, 0, 0, 210), stroke_width=sym_stroke + 3, stroke_fill=(0, 0, 0, 190),
+        )
+        ImageDraw.Draw(sym).text(
+            (sp - sb[0], sp - sb[1]), "\u2695", font=sym_font,
+            fill=YELLOW, stroke_width=sym_stroke, stroke_fill=purple,
+        )
+        sym = Image.alpha_composite(sym_shadow.filter(ImageFilter.GaussianBlur(6)), sym)
+        combined_h = max(school_im.height, sym.height)
+        combined = Image.new("RGBA", (school_im.width + sym.width, combined_h), (0, 0, 0, 0))
+        combined.paste(school_im, (0, (combined_h - school_im.height) // 2), school_im)
+        combined.paste(sym, (school_im.width - 18, max(0, (combined_h - sym.height) // 2 - 2)), sym)
+        school_im = combined
+    gap_logo, gap_cta, gap_roll = 8, 10, 6
+    total = (
+        logo_im.height + gap_logo + brand_im.height + school_im.height
+        + gap_cta + cta_im.height + gap_roll + shim_im.height
+    )
+    top = max(90, (H - total) // 2)
+    if top + total > H - 80:
+        top = max(48, H - 80 - total)
+    y = top
+    logo_xy = ((W - logo_im.width) // 2, y)
+    y += logo_im.height + gap_logo
+    brand_xy = ((W - brand_im.width) // 2, y)
+    y += brand_im.height
+    school_xy = ((W - school_im.width) // 2, y)
+    y += school_im.height + gap_cta
+    cta_xy = ((W - cta_im.width) // 2, y)
+    y += cta_im.height + gap_roll
+    brand_frame = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    brand_frame.paste(logo_im, logo_xy, logo_im)
+    brand_frame.paste(brand_im, brand_xy, brand_im)
+    brand_frame.save(work / "end-brand.png")
+    extra_frame = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    extra_frame.paste(school_im, school_xy, school_im)
+    extra_frame.paste(cta_im, cta_xy, cta_im)
+    extra_frame.save(work / "end-extra.png")
+    import numpy as np
+
+    base = np.asarray(shim_im).astype(np.float32)
+    sw = base.shape[1]
+    xs = np.arange(sw, dtype=np.float32)[None, :]
+    appear = max(12.0, sw * 0.14)
+    shim_dir = work / "end-shim"
+    shim_dir.mkdir(parents=True, exist_ok=True)
+    frames = 15
+    for i in range(frames):
+        p = i / (frames - 1)
+        reveal = -appear + min(1.0, p / 0.38) * (sw + appear)
+        gone = -sw if p <= 0.48 else -appear + ((p - 0.48) / 0.52) * (sw + appear)
+        band = np.clip((reveal - xs) / appear, 0, 1) * np.clip((xs - gone) / appear, 0, 1)
+        shine_x = -appear + p * (sw + appear)
+        shine = np.exp(-0.5 * ((xs - shine_x) / (appear * 0.85)) ** 2) * (band > 0.05)
+        frame = base.copy()
+        white = np.array([255.0, 248.0, 220.0], dtype=np.float32)
+        frame[:, :, :3] = np.clip(
+            frame[:, :, :3] * (1 - 0.42 * shine[..., None]) + white * (0.42 * shine[..., None]),
+            0, 255,
+        )
+        frame[:, :, 3] *= band
+        plate = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        glyph = Image.fromarray(frame.astype(np.uint8), "RGBA")
+        plate.paste(glyph, ((W - sw) // 2, y), glyph)
+        plate.save(shim_dir / f"f{i:02d}.png")
+    shimmer = work / "end-shimmer.mov"
+    run(
+        [
+            "ffmpeg", "-y", "-framerate", "30", "-i", str(shim_dir / "f%02d.png"),
+            "-frames:v", str(frames), "-c:v", "qtrle", "-pix_fmt", "argb", str(shimmer),
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    card = work / "end-card.mp4"
+    run(
+        [
+            "ffmpeg", "-y", "-i", str(art),
+            "-loop", "1", "-framerate", "30", "-t", f"{tail:.3f}", "-i", str(work / "end-brand.png"),
+            "-loop", "1", "-framerate", "30", "-t", f"{tail:.3f}", "-i", str(work / "end-extra.png"),
+            "-i", str(shimmer),
+            "-filter_complex", ";".join([
+                f"[0:v]scale={W}:{H}:flags=lanczos,fps=30,setsar=1[art]",
+                "[art][1:v]overlay=0:0:format=auto[branded]",
+                f"[2:v]format=rgba,fade=t=out:st={tail - 0.18:.3f}:d=0.08:alpha=1[extra]",
+                "[branded][extra]overlay=0:0:format=auto[withcta]",
+                f"[3:v]format=rgba,setpts=PTS+{tail - 0.8:.3f}/TB[shim]",
+                f"[withcta][shim]overlay=0:0:format=auto:enable='between(t,{tail - 0.8:.3f},{tail - 0.3:.3f})'[vout]",
+            ]),
+            "-map", "[vout]", *video_encoder(), "-pix_fmt", "yuv420p",
+            "-t", f"{tail:.3f}", "-an", str(card),
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    return card, tail
 
 
 def composite_top(
@@ -1872,11 +2214,14 @@ def composite_top(
     dest: Path,
     layout: str | None = None,
     hook: dict | None = None,
+    plan: FramingPlan | None = None,
 ) -> None:
     """Burn the opening hook, then the logo and captions.
 
     On main-bottom (62% video), captions sit centered in the secondary art band.
     The hook is already inside the middle 38% and stays under the logo.
+    Aquarius Academy shorts then fade the picture out over the last 1.5 seconds
+    onto a centered art card. Audio runs through the end.
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
     if hook is None:
@@ -1912,12 +2257,22 @@ def composite_top(
         logo_file = pick_logo()
     if logo_file:
         prepare_logo(logo_file, logo)
+    card = None
+    if logo_file and "AA-Logo" in logo_file.name and duration > 1.5:
+        card = make_end_card(work, duration, start, logo_file, plan, layout)
     band = (0, MAIN_BOTTOM_TOP) if layout == "main-bottom" else None
     if hook and hook.get("kind") == "viral":
         cues = [
             {**c, "start": max(float(c["start"]), start + hooks.HOLD)}
             for c in cues
             if float(c["end"]) > start + hooks.HOLD
+        ]
+    if card:
+        cut = end - card[1]
+        cues = [
+            {**c, "end": min(float(c["end"]), cut)}
+            for c in cues
+            if float(c["start"]) < cut
         ]
     cap_mov = build_caption_mov(cues, start, duration, work, band=band)
     enc = video_encoder()
@@ -1940,16 +2295,23 @@ def composite_top(
 
     if cap_mov:
         inputs += ["-i", str(cap_mov)]
-        if last == "0:v":
-            filters.append(f"[{next_idx}:v]format=rgba[cc]")
-            filters.append(f"[0:v][cc]overlay=0:0[vout]")
-        else:
-            filters.append(f"[{next_idx}:v]format=rgba[cc]")
-            filters.append(f"[{last}][cc]overlay=0:0[vout]")
+        filters.append(f"[{next_idx}:v]format=rgba[cc]")
+        filters.append(f"[{last}][cc]overlay=0:0[top]")
+        next_idx += 1
     elif last == "0:v":
-        filters.append("[0:v]copy[vout]")
+        filters.append("[0:v]copy[top]")
     else:
-        filters.append(f"[{last}]copy[vout]")
+        filters.append(f"[{last}]copy[top]")
+
+    if card:
+        inputs += ["-i", str(card[0])]
+        fade_at = duration - card[1]
+        filters.append(
+            f"[{next_idx}:v]format=rgba,fade=t=in:st=0:d=0.5:alpha=1,setpts=PTS+{fade_at:.3f}/TB[endcard]"
+        )
+        filters.append(f"[top][endcard]overlay=0:0:enable='gte(t,{fade_at:.3f})'[vout]")
+    else:
+        filters.append("[top]copy[vout]")
 
     cmd = [
         "ffmpeg", "-y", *inputs,
@@ -1960,14 +2322,14 @@ def composite_top(
         "-t", f"{duration:.3f}",
         "-movflags", "+faststart", str(dest),
     ]
-    run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd=str(work))
+    encode(cmd, duration, work)
 
 
 def render_short(video: Path, start: float, end: float, cues: list[dict], plan: FramingPlan, work: Path, dest: Path) -> None:
     picture = work / "picture.mp4"
     render_picture(video, start, end, plan, work, picture)
     layout = "main-bottom" if plan.mode == "main-bottom" else None
-    composite_top(picture, cues, start, end, work, dest, layout=layout)
+    composite_top(picture, cues, start, end, work, dest, layout=layout, plan=plan)
 
 
 def plan_layout(

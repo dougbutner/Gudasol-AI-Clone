@@ -39,39 +39,27 @@ jobs:
           python -m pip install --upgrade pip
           pip install faster-whisper yt-dlp certifi pillow 'moviepy>=2.0'
 
-      - name: Write per-project YouTube secrets
-        env:
-          AQUARIUS_YOUTUBE_CLIENT_ID: ${{ secrets.AQUARIUS_YOUTUBE_CLIENT_ID }}
-          AQUARIUS_YOUTUBE_CLIENT_SECRET: ${{ secrets.AQUARIUS_YOUTUBE_CLIENT_SECRET }}
-          AQUARIUS_YOUTUBE_REFRESH_TOKEN: ${{ secrets.AQUARIUS_YOUTUBE_REFRESH_TOKEN }}
-          GUDASOL_YOUTUBE_CLIENT_ID: ${{ secrets.GUDASOL_YOUTUBE_CLIENT_ID }}
-          GUDASOL_YOUTUBE_CLIENT_SECRET: ${{ secrets.GUDASOL_YOUTUBE_CLIENT_SECRET }}
-          GUDASOL_YOUTUBE_REFRESH_TOKEN: ${{ secrets.GUDASOL_YOUTUBE_REFRESH_TOKEN }}
+      - name: Write per-project title chrome
         run: |
           mkdir -p "Aquarius Academy" Gudasol
           {
-            echo "YOUTUBE_CLIENT_ID=${AQUARIUS_YOUTUBE_CLIENT_ID}"
-            echo "YOUTUBE_CLIENT_SECRET=${AQUARIUS_YOUTUBE_CLIENT_SECRET}"
-            echo "YOUTUBE_REFRESH_TOKEN=${AQUARIUS_YOUTUBE_REFRESH_TOKEN}"
             echo "YOUTUBE_TITLE_PREFIX=Aquarius Academy |"
             echo "YOUTUBE_TAGS=Aquarius Academy,consciousness,universal consciousness"
           } > "Aquarius Academy/.env"
           {
-            echo "YOUTUBE_CLIENT_ID=${GUDASOL_YOUTUBE_CLIENT_ID}"
-            echo "YOUTUBE_CLIENT_SECRET=${GUDASOL_YOUTUBE_CLIENT_SECRET}"
-            echo "YOUTUBE_REFRESH_TOKEN=${GUDASOL_YOUTUBE_REFRESH_TOKEN}"
             echo "YOUTUBE_TITLE_PREFIX=Gudasol AI |"
             echo "YOUTUBE_TAGS=Gudasol AI,EASY"
           } > "Gudasol/.env"
 
-      - name: Run CEO
+      - name: Fill ready buffer
         env:
           PROJECT: ${{ github.event.inputs.project }}
         run: |
+          # Cut only. Fan-out and cadence posting stay on the local place job.
           if [ -n "$PROJECT" ]; then
-            python tools/ceo.py run --project "$PROJECT"
+            python tools/ceo.py fill --project "$PROJECT"
           else
-            python tools/ceo.py run
+            python tools/ceo.py fill
           fi
 
       - name: Stage awaiting short artifact

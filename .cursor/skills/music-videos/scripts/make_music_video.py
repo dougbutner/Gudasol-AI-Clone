@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import random
 import re
 import shutil
 import subprocess
@@ -21,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
-import edges
+import platonic
 from render_style import resolve
 
 MV = ROOT / "Music Videos"
@@ -564,11 +563,6 @@ def write_ass(lines: list[dict], duration: float, w: int, h: int, dest: Path) ->
     dest.write_text("".join(events), encoding="utf-8")
 
 
-def edge_cut(seed: str, depth: int) -> str:
-    """Inset from the strip edge. Shape order is shuffled per video."""
-    return edges.ffmpeg_cycle(seed, depth, every=30.0)
-
-
 def ffmpeg_escape(path: Path) -> str:
     return str(path).replace("\\", "/").replace(":", "\\:").replace("'", r"\'")
 
@@ -607,6 +601,8 @@ def render_aspect(
     center = float(style["caption_place"]["center"]) if style.get("caption_place") else FIRST_LINE_CENTER
     strip_h = max(int(round(h * STRIP_H_FRAC)), int(round(FONT_PX * 3.2)))
     strip_y = max(0, int(round(h * center - strip_h / 2)))
+    plat = WORK / f"{slug(song.name)}-{kind}-platonic.mov"
+    platonic.render(w, h, duration, plat, FPS, ffmpeg)
     cmd: list[str] = [ffmpeg, "-nostdin", "-y"]
     for v in videos:
         cmd += ["-t", f"{duration:.3f}", "-i", str(v)]
@@ -620,11 +616,13 @@ def render_aspect(
         ]
     if strip:
         cmd += ["-loop", "1", "-framerate", "1", "-t", f"{duration:.3f}", "-i", str(strip)]
+    cmd += ["-i", str(plat)]
     cmd += ["-i", str(song)]
     n = len(videos)
     g0 = n
     strip_i = n + len(glimpses)
-    audio_i = strip_i + (1 if strip else 0)
+    plat_i = strip_i + (1 if strip else 0)
+    audio_i = plat_i + 1
     parts = []
     for i in range(n):
         parts.append(
@@ -649,14 +647,16 @@ def render_aspect(
         )
         prev = nxt
     if strip:
-        cut = edge_cut(f"{slug(song.name)}-{kind}", 16)
         parts.append(
             f"[{strip_i}:v]fps={FPS},scale={w}:{strip_h}:force_original_aspect_ratio=increase,"
             f"crop={w}:{strip_h}:(iw-{w})/2:(ih-{strip_h})/2,format=rgba,"
-            f"geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(Y\\,{cut})+gt(Y\\,H-1-{cut})\\,0\\,158)'[strip]"
+            f"colorchannelmixer=aa=0.62[strip]"
         )
         parts.append(f"[{prev}][strip]overlay=0:{strip_y}[banded]")
         prev = "banded"
+    parts.append(f"[{plat_i}:v]format=rgba,setpts=PTS-STARTPTS[pl]")
+    parts.append(f"[{prev}][pl]overlay=0:0:eof_action=pass:format=auto[plated]")
+    prev = "plated"
     parts.append(f"[{prev}]subtitles='{ass_esc}':fontsdir='{fontsdir}'[vout]")
     cmd += [
         "-filter_complex", ";".join(parts),

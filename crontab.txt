@@ -1,0 +1,14 @@
+@reboot rm -rf ~/Downloads/PyCron/*
+
+@reboot cd /Users/fresh/Dropbox/htdocs/Top-Charts-Telegram-Bot/ChartBot && /Users/fresh/.nvm/versions/node/v20.17.0/bin/node index.js --cron >> ~/Downloads/PyCron/chartbot.txt 2>&1
+
+0 */2 * * * cd /Users/fresh/github/tin/ && /Users/fresh/.nvm/versions/node/v18.15.0/bin/node usdc >> ~/Downloads/PyCron/usdc.txt 2>&1
+
+*/9 * * * * cd /Users/fresh/github/tin/ && /Users/fresh/.nvm/versions/node/v18.15.0/bin/node orb >> ~/Downloads/PyCron/everstone.txt 2>&1
+
+33 15 * * * cd /Users/fresh/github/tin/ && /Users/fresh/.nvm/versions/node/v18.15.0/bin/node nftgold >> ~/Downloads/PyCron/nftgold.txt 2>&1
+
+*/6 * * * * cd /Users/fresh/github/tin/ && /Users/fresh/.nvm/versions/node/v18.15.0/bin/node metalcor >> ~/Downloads/PyCron/metalcor.txt 2>&1
+
+12 */2 * * * cd /Users/fresh/github/gitcloud/hive-music-bot/ && /Users/fresh/miniforge3/x86/bin/python3 music-bot2.py >> ~/Downloads/PyCron/cron.txt 2>&1
+*/30 * * * * /Users/fresh/miniforge3/x86/bin/python3 /Users/fresh/Dropbox/htdocs/Gudasol-AI-Clone/tools/ceo.py place --project "Aquarius Academy" >> ~/Downloads/PyCron/aquarius-place.txt 2>&1

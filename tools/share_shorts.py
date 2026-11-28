@@ -18,6 +18,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -86,6 +87,12 @@ PLATFORMS: dict[str, dict[str, Any]] = {
         "aspects": ("16:9", "9:16"),
         "needs": "pinterest connection plus board_id. Pin from a public --url.",
         "public_url": True,
+    },
+    "reddit": {
+        "label": "Reddit",
+        "aspects": ("9:16", "16:9"),
+        "needs": "reddit connection plus subreddit. Uploads the local file to r/<subreddit>.",
+        "public_url": False,
     },
 }
 
@@ -167,31 +174,6 @@ def tiktok_access_token() -> str:
             nested = body.get("data") if isinstance(body.get("data"), dict) else body
             if nested.get("access_token"):
                 return str(nested["access_token"])
-    return token
-
-
-def youtube_access_token() -> str:
-    load_env(ENV_PATH)
-    token = os.environ.get("YOUTUBE_ACCESS_TOKEN", "").strip()
-    refresh = os.environ.get("YOUTUBE_REFRESH_TOKEN", "").strip()
-    client_id = os.environ.get("YOUTUBE_CLIENT_ID", "").strip()
-    client_secret = os.environ.get("YOUTUBE_CLIENT_SECRET", "").strip()
-    if refresh and client_id and client_secret:
-        _, _, body = http_request(
-            "POST",
-            "https://oauth2.googleapis.com/token",
-            data=urllib.parse.urlencode(
-                {
-                    "client_id": client_id,
-                    "client_secret": client_secret,
-                    "refresh_token": refresh,
-                    "grant_type": "refresh_token",
-                }
-            ).encode("utf-8"),
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-        )
-        if isinstance(body, dict) and body.get("access_token"):
-            return str(body["access_token"])
     return token
 
 
@@ -295,14 +277,18 @@ def ensure_local_dir() -> None:
         CONNECTIONS_PATH.write_text(EXAMPLE_CONNECTIONS.read_text(encoding="utf-8"), encoding="utf-8")
 
 
-def load_connections() -> dict[str, Any]:
+def load_connections(niche: Path | None = None) -> dict[str, Any]:
     ensure_local_dir()
     load_env(ENV_PATH)
+    path = CONNECTIONS_PATH
+    if niche is not None and (niche / "connections.json").is_file():
+        path = niche / "connections.json"
     local: dict[str, Any] = {}
-    if CONNECTIONS_PATH.is_file():
-        loaded = json.loads(CONNECTIONS_PATH.read_text(encoding="utf-8"))
+    if path.is_file():
+        loaded = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(loaded, dict):
             local = loaded
+    local["_file"] = str(path)
     env_map = {
         "facebook": {"page_id": "FACEBOOK_PAGE_ID"},
         "linkedin": {"owner_id": "LINKEDIN_OWNER_ID"},
@@ -334,12 +320,15 @@ PROVIDER_HINTS = {
     "facebook": ("facebook",),
     "x": ("twitter-v2", "twitter"),
     "pinterest": ("pinterest",),
+    "reddit": ("reddit",),
 }
 
 
 def save_connections(local: dict[str, Any]) -> None:
-    ensure_local_dir()
-    CONNECTIONS_PATH.write_text(json.dumps(local, indent=2) + "\n", encoding="utf-8")
+    path = Path(str(local.get("_file") or CONNECTIONS_PATH))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = {key: value for key, value in local.items() if key != "_file"}
+    path.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
 
 
 def require_cfg(local: dict[str, Any], name: str, client: Nango | None = None) -> dict[str, Any]:
@@ -440,53 +429,6 @@ def publish_youtube(
         endpoint,
         data=video.read_bytes(),
         headers={"Content-Type": "video/mp4"},
-        timeout=600,
-    )
-    return result
-
-
-def publish_youtube_direct(
-    video: Path,
-    title: str,
-    description: str,
-    tags: list[str],
-    privacy: str,
-) -> Any:
-    token = youtube_access_token()
-    if not token:
-        die("Missing YOUTUBE_ACCESS_TOKEN in .env")
-    size = video.stat().st_size
-    body = {
-        "snippet": {
-            "title": title[:100],
-            "description": description,
-            "tags": tags,
-            "categoryId": "22",
-        },
-        "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False},
-    }
-    status, headers, _ = http_request(
-        "POST",
-        "https://www.googleapis.com/upload/youtube/v3/videos",
-        params={"uploadType": "resumable", "part": "snippet,status"},
-        json_body=body,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "X-Upload-Content-Length": str(size),
-            "X-Upload-Content-Type": "video/mp4",
-        },
-    )
-    location = headers.get("location")
-    if not location:
-        die(f"YouTube did not return an upload Location header (HTTP {status}).")
-    _, _, result = http_request(
-        "PUT",
-        location,
-        data=video.read_bytes(),
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "video/mp4",
-        },
         timeout=600,
     )
     return result
@@ -696,10 +638,84 @@ def publish_x(client: Nango, cfg: dict[str, Any], public_url: str, text: str) ->
     return result
 
 
-def publish_pinterest(client: Nango, cfg: dict[str, Any], public_url: str, title: str, description: str) -> Any:
+def publish_pinterest(
+    client: Nango,
+    cfg: dict[str, Any],
+    public_url: str,
+    title: str,
+    description: str,
+    video: Path | None = None,
+) -> Any:
     board_id = (cfg.get("board_id") or "").strip()
     if not board_id:
         die("pinterest.board_id is required in nango/connections.json")
+    if video is not None and video.is_file():
+        _, _, media = client.proxy(
+            "POST",
+            cfg["integration_id"],
+            cfg["connection_id"],
+            "/v5/media",
+            json_body={"media_type": "video"},
+        )
+        if not isinstance(media, dict) or not media.get("upload_url") or not media.get("media_id"):
+            die(f"Pinterest media register missing upload_url: {media}")
+        boundary = "----PinBoundary7a3"
+        chunks: list[bytes] = []
+        for key, value in (media.get("upload_parameters") or {}).items():
+            chunks.append(
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
+            )
+        chunks.append(
+            (
+                f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{video.name}"\r\n'
+                "Content-Type: video/mp4\r\n\r\n"
+            ).encode()
+        )
+        chunks.append(video.read_bytes())
+        chunks.append(f"\r\n--{boundary}--\r\n".encode())
+        req = urllib.request.Request(
+            str(media["upload_url"]),
+            data=b"".join(chunks),
+            method="POST",
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        )
+        with https_opener().open(req, timeout=600) as resp:
+            resp.read()
+        media_id = str(media["media_id"])
+        state = ""
+        status_body: Any = None
+        for _ in range(12):
+            _, _, status_body = client.proxy(
+                "GET",
+                cfg["integration_id"],
+                cfg["connection_id"],
+                f"/v5/media/{media_id}",
+            )
+            state = str(status_body.get("status") or "") if isinstance(status_body, dict) else ""
+            if state in ("succeeded", "failed"):
+                break
+            time.sleep(5)
+        if state != "succeeded":
+            die(f"Pinterest media not ready ({state}): {status_body}")
+        body: dict[str, Any] = {
+            "board_id": board_id,
+            "title": title[:100],
+            "description": description[:800],
+            "media_source": {
+                "source_type": "video_id",
+                "media_id": media_id,
+                "cover_image_key_frame_time": 1,
+            },
+        }
+        if public_url:
+            body["link"] = public_url
+        return client.proxy(
+            "POST",
+            cfg["integration_id"],
+            cfg["connection_id"],
+            "/v5/pins",
+            json_body=body,
+        )[2]
     registered = client.trigger(
         cfg["integration_id"],
         cfg["connection_id"],
@@ -719,6 +735,126 @@ def publish_pinterest(client: Nango, cfg: dict[str, Any], public_url: str, title
             "registered": registered,
         },
     )
+
+
+def publish_reddit(client: Nango, cfg: dict[str, Any], video: Path, title: str) -> Any:
+    sub = str(cfg.get("subreddit") or "").strip().strip("/")
+    if "/r/" in sub:
+        sub = sub.split("/r/", 1)[1].split("/", 1)[0]
+    if sub.lower().startswith("r/"):
+        sub = sub[2:]
+    if not sub:
+        die("reddit.subreddit is required in the project connections.json")
+    agent = {"User-Agent": "AquariusAcademy/1.0 by Aquarius_Academy"}
+    try:
+        _, _, me = client.proxy(
+            "GET",
+            cfg["integration_id"],
+            cfg["connection_id"],
+            "/api/v1/me",
+            headers=agent,
+        )
+    except RuntimeError as exc:
+        if "403" in str(exc):
+            die(
+                "Reddit refused /api/v1/me. Reconnect the Nango reddit connection "
+                "with scopes identity, submit, read, and mysubreddits, logged in as Aquarius_Academy."
+            )
+        raise
+    who = str((me or {}).get("name") or "") if isinstance(me, dict) else ""
+    if who != "Aquarius_Academy":
+        die(f"reddit connection is u/{who or '?'}, not Aquarius_Academy")
+    poster = Path(tempfile.mkdtemp(prefix="reddit-poster-")) / "poster.jpg"
+    subprocess.run(
+        ["ffmpeg", "-y", "-ss", "1", "-i", str(video), "-frames:v", "1", str(poster)],
+        check=True,
+        capture_output=True,
+    )
+    urls: dict[str, str] = {}
+    for label, file, mime in (("video", video, "video/mp4"), ("poster", poster, "image/jpeg")):
+        _, _, lease = client.proxy(
+            "POST",
+            cfg["integration_id"],
+            cfg["connection_id"],
+            "/api/media/asset",
+            params={"filepath": file.name, "mimetype": mime},
+            headers=agent,
+        )
+        args = (lease or {}).get("args") if isinstance(lease, dict) else None
+        fields = (args or {}).get("fields") if isinstance(args, dict) else None
+        action = str((args or {}).get("action") or "")
+        if action.startswith("//"):
+            action = "https:" + action
+        if not action or not isinstance(fields, list):
+            die(f"Reddit media lease missing upload target: {lease}")
+        boundary = "----RedditBoundary7a3"
+        chunks: list[bytes] = []
+        key = ""
+        for field in fields:
+            name = str(field.get("name") or "")
+            value = str(field.get("value") or "")
+            if name == "key":
+                key = value
+            chunks.append(
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+            )
+        chunks.append(
+            (
+                f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{file.name}"\r\n'
+                f"Content-Type: {mime}\r\n\r\n"
+            ).encode()
+        )
+        chunks.append(file.read_bytes())
+        chunks.append(f"\r\n--{boundary}--\r\n".encode())
+        req = urllib.request.Request(
+            action,
+            data=b"".join(chunks),
+            method="POST",
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}", **agent},
+        )
+        with https_opener().open(req, timeout=600) as resp:
+            resp.read()
+        if not key:
+            die(f"Reddit media lease had no key: {lease}")
+        host = urllib.parse.urlparse(action).netloc
+        urls[label] = key if key.startswith("http") else f"https://{host}/{key}"
+    last: Any = None
+    for _ in range(8):
+        try:
+            _, _, submitted = client.proxy(
+                "POST",
+                cfg["integration_id"],
+                cfg["connection_id"],
+                "/api/submit",
+                params={
+                    "api_type": "json",
+                    "kind": "video",
+                    "sr": sub,
+                    "title": title[:300],
+                    "url": urls["video"],
+                    "video_poster_url": urls["poster"],
+                    "resubmit": "true",
+                    "sendreplies": "true",
+                },
+                headers=agent,
+            )
+        except RuntimeError as exc:
+            last = str(exc)
+            time.sleep(5)
+            continue
+        payload = submitted.get("json") if isinstance(submitted, dict) else None
+        errors = payload.get("errors") if isinstance(payload, dict) else submitted
+        if errors:
+            last = errors
+            time.sleep(5)
+            continue
+        data = payload.get("data") if isinstance(payload, dict) else {}
+        return {
+            "id": (data or {}).get("id") or (data or {}).get("name"),
+            "url": (data or {}).get("url"),
+            "user": who,
+        }
+    die(f"Reddit submit failed: {last}")
 
 
 def cmd_platforms(_: argparse.Namespace) -> None:
@@ -794,13 +930,7 @@ def cmd_share(args: argparse.Namespace) -> None:
         return
     load_env(ENV_PATH)
     tiktok_direct = bool(os.environ.get("TIKTOK_ACCESS_TOKEN", "").strip() or os.environ.get("TIKTOK_REFRESH_TOKEN", "").strip())
-    youtube_direct = bool(os.environ.get("YOUTUBE_ACCESS_TOKEN", "").strip() or os.environ.get("YOUTUBE_REFRESH_TOKEN", "").strip())
-    needs_nango = any(
-        (n == "youtube" and not youtube_direct)
-        or (n == "tiktok" and not tiktok_direct)
-        or n not in ("youtube", "tiktok")
-        for n in names
-    )
+    needs_nango = any(not (n == "tiktok" and tiktok_direct) for n in names)
     client = nango_client() if needs_nango else None
     local = load_connections()
     results: dict[str, Any] = {}
@@ -811,10 +941,7 @@ def cmd_share(args: argparse.Namespace) -> None:
             continue
         print(f"publishing {name}…")
         try:
-            if name == "youtube" and youtube_direct:
-                print("using YOUTUBE_ACCESS_TOKEN from .env")
-                results[name] = publish_youtube_direct(work, title, description, tags, args.privacy)
-            elif name == "youtube":
+            if name == "youtube":
                 cfg = require_cfg(local, name, client)
                 results[name] = publish_youtube(client, cfg, work, title, description, tags, args.privacy)
             elif name == "tiktok" and tiktok_direct:
@@ -834,6 +961,9 @@ def cmd_share(args: argparse.Namespace) -> None:
                 results[name] = publish_x(client, cfg, args.url, title)
             elif name == "pinterest":
                 results[name] = publish_pinterest(client, cfg, args.url, title, description)
+            elif name == "reddit":
+                cfg = require_cfg(local, name, client)
+                results[name] = publish_reddit(client, cfg, work, title)
             print(json.dumps({name: results[name]}, default=str, indent=2)[:2000])
         except Exception as exc:
             results[name] = {"error": str(exc)}

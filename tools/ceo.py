@@ -1,24 +1,35 @@
 #!/usr/bin/env python3
-"""CEO loop: scout, cut one short, post at most one YouTube video, learn from reads.
+"""CEO loop: fill a ready buffer, place on cadence, learn from reads.
 
   python3 tools/ceo.py run
   python3 tools/ceo.py run --project "Aquarius Academy"
+  python3 tools/ceo.py fill --project Gudasol
+  python3 tools/ceo.py fill --project "Aquarius Academy" --all
   python3 tools/ceo.py status
   python3 tools/ceo.py review
   python3 tools/ceo.py review --project Gudasol
   python3 tools/ceo.py approve <short_id>
+  python3 tools/ceo.py post <short_id>
+  python3 tools/ceo.py queue-add --project Gudasol --url "https://youtu.be/..." --max 3
+  python3 tools/ceo.py queue-remove <short_id>
   python3 tools/ceo.py hooks
+  python3 tools/ceo.py place
+  python3 tools/ceo.py place --project "Aquarius Academy"
+  python3 tools/ceo.py serve
 
 Each niche folder has its own .env (YouTube channel). Shared keys may live in
 the repo-root .env. Memory lives in data/ceo.sqlite and tracks many projects
 and channels. Layout, effect, and the opening hook are separate arms; weekly
 review prunes weak effects and weak hook styles. Viral clip files stay in
 data/hooks, are gitignored, and are deleted after the short that uses them.
+`fill` / `run` cut into a ready buffer and do not upload. `place` posts on the
+2h / daily cadence. `post` uploads one short immediately.
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -30,12 +41,15 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 try:
     import certifi
@@ -49,25 +63,57 @@ sys.path.insert(0, str(TOOLS))
 import effects as fxcat  # noqa: E402
 import hooks  # noqa: E402
 import make_shorts as shorts  # noqa: E402
+import post_copy  # noqa: E402
 import share_shorts as share  # noqa: E402
+import skool_promo  # noqa: E402
 
 DATA = ROOT / "data"
 DB_PATH = DATA / "ceo.sqlite"
 STATUS_PATH = DATA / "ceo-status.md"
+RENDER = {"on": False, "label": "", "pct": 0, "title": "", "lo": 0.0, "hi": 1.0, "gate": threading.Lock()}
 LAYOUTS = ("full", "main-bottom", "cutaway")
+DESTINATIONS = (
+    "youtube",
+    "tiktok",
+    "instagram",
+    "facebook",
+    "snapchat",
+    "x",
+    "threads",
+    "reddit",
+    "linkedin",
+    "pinterest",
+)
+DEFAULT_READY_MIN = 10
+DEFAULT_POSTS_PER_DAY = 5
+DEFAULT_GAP_HOURS = 2.0
 EFFECT_MIN_SAMPLES = 4
 EFFECT_RETIRE_RATIO = 0.60
 EFFECT_REVIEW_DAYS = 7
 HOST = "gha" if os.environ.get("GITHUB_ACTIONS") == "true" else "local"
+SERVE_HOST = "127.0.0.1"
+SERVE_PORT = 8765
+CONNECTIONS_TEMPLATE: dict[str, Any] = {
+    "comment": "Nango connections for this niche. Empty ids until authorized.",
+    "youtube": {"integration_id": "youtube", "connection_id": ""},
+    "tiktok": {
+        "integration_id": "tiktok-personal",
+        "connection_id": "",
+        "privacy_level": "PUBLIC_TO_EVERYONE",
+    },
+    "instagram": {"integration_id": "facebook", "connection_id": "", "ig_user_id": ""},
+    "linkedin": {"integration_id": "linkedin", "connection_id": "", "owner_id": ""},
+    "facebook": {"integration_id": "facebook", "connection_id": "", "page_id": ""},
+    "x": {"integration_id": "twitter-v2", "connection_id": ""},
+    "pinterest": {"integration_id": "pinterest", "connection_id": "", "board_id": ""},
+    "reddit": {"integration_id": "reddit", "connection_id": "", "subreddit": ""},
+}
 YOUTUBE_ENV_KEYS = (
-    "YOUTUBE_ACCESS_TOKEN",
-    "YOUTUBE_REFRESH_TOKEN",
-    "YOUTUBE_CLIENT_ID",
-    "YOUTUBE_CLIENT_SECRET",
     "YOUTUBE_TITLE_PREFIX",
     "YOUTUBE_TAGS",
     "YOUTUBE_DISCLAIMER",
 )
+NANGO_ENV_KEYS = ("NANGO_API_KEY", "NANGO_HOST")
 
 
 def utc_now() -> str:
@@ -98,13 +144,13 @@ def read_env_file(path: Path) -> dict[str, str]:
 
 
 def load_project_env(niche: Path) -> None:
-    """Root .env for shared keys; niche/.env wins for YouTube and project overrides."""
-    for key in YOUTUBE_ENV_KEYS:
+    """Root .env for shared keys; niche/.env wins for YouTube and that project's Nango key."""
+    for key in (*YOUTUBE_ENV_KEYS, *NANGO_ENV_KEYS):
         os.environ.pop(key, None)
     root_vars = read_env_file(ROOT / ".env")
     niche_vars = read_env_file(niche / ".env")
     for key, value in root_vars.items():
-        if key in YOUTUBE_ENV_KEYS:
+        if key in YOUTUBE_ENV_KEYS or key in NANGO_ENV_KEYS:
             os.environ[key] = value
         else:
             os.environ.setdefault(key, value)
@@ -174,6 +220,26 @@ def migrate(conn: sqlite3.Connection) -> None:
             median_likes_views REAL,
             reason TEXT
         );
+        CREATE TABLE IF NOT EXISTS destinations (
+            niche TEXT NOT NULL,
+            platform TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            PRIMARY KEY (niche, platform)
+        );
+        CREATE TABLE IF NOT EXISTS settings (
+            niche TEXT PRIMARY KEY,
+            ready_min INTEGER NOT NULL,
+            posts_per_day INTEGER NOT NULL,
+            gap_hours REAL NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS post_errors (
+            short_id INTEGER NOT NULL,
+            platform TEXT NOT NULL,
+            error TEXT NOT NULL,
+            at TEXT NOT NULL,
+            PRIMARY KEY (short_id, platform)
+        );
         """
     )
     post_cols = _table_cols(conn, "posts")
@@ -193,6 +259,35 @@ def migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE shorts ADD COLUMN effect TEXT")
     if "hook" not in short_cols:
         conn.execute("ALTER TABLE shorts ADD COLUMN hook TEXT")
+    if "post_title" not in short_cols:
+        conn.execute("ALTER TABLE shorts ADD COLUMN post_title TEXT")
+    if "post_description" not in short_cols:
+        conn.execute("ALTER TABLE shorts ADD COLUMN post_description TEXT")
+    if "post_tags" not in short_cols:
+        conn.execute("ALTER TABLE shorts ADD COLUMN post_tags TEXT")
+    if "queue_pos" not in short_cols:
+        conn.execute("ALTER TABLE shorts ADD COLUMN queue_pos INTEGER")
+    source_cols = _table_cols(conn, "sources")
+    if "shorts_max" not in source_cols:
+        conn.execute("ALTER TABLE sources ADD COLUMN shorts_max INTEGER NOT NULL DEFAULT 3")
+    if "source_pos" not in source_cols:
+        conn.execute("ALTER TABLE sources ADD COLUMN source_pos INTEGER")
+    pending = conn.execute(
+        "SELECT id, niche FROM sources WHERE source_pos IS NULL ORDER BY found_at, id"
+    ).fetchall()
+    if pending:
+        tops = {
+            row["niche"]: int(row["top"])
+            for row in conn.execute(
+                "SELECT niche, COALESCE(MAX(source_pos), -1) AS top FROM sources GROUP BY niche"
+            )
+        }
+        for row in pending:
+            tops[row["niche"]] = tops.get(row["niche"], -1) + 1
+            conn.execute(
+                "UPDATE sources SET source_pos = ? WHERE id = ?",
+                (tops[row["niche"]], int(row["id"])),
+            )
     decision_cols = _table_cols(conn, "decisions")
     if "effect" not in decision_cols:
         conn.execute("ALTER TABLE decisions ADD COLUMN effect TEXT")
@@ -523,6 +618,14 @@ def connect() -> sqlite3.Connection:
         """
     )
     migrate(conn)
+    skool_promo.ensure_tables(conn)
+    for niche in niche_dirs():
+        upsert_project(conn, niche)
+        ensure_settings(conn, niche.name)
+        seed_destinations(conn, niche.name)
+        ensure_connections_template(niche)
+        promote_awaiting(conn, niche.name)
+    repair_links(conn)
     conn.commit()
     return conn
 
@@ -559,6 +662,167 @@ def pick_niche(conn: sqlite3.Connection, forced: str | None = None) -> Path | No
     return niches[0]
 
 
+def ensure_settings(conn: sqlite3.Connection, niche: str) -> dict[str, Any]:
+    row = conn.execute(
+        "SELECT ready_min, posts_per_day, gap_hours FROM settings WHERE niche = ?",
+        (niche,),
+    ).fetchone()
+    if row:
+        return {
+            "ready_min": int(row["ready_min"]),
+            "posts_per_day": int(row["posts_per_day"]),
+            "gap_hours": float(row["gap_hours"]),
+        }
+    conn.execute(
+        """
+        INSERT INTO settings (niche, ready_min, posts_per_day, gap_hours, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (niche, DEFAULT_READY_MIN, DEFAULT_POSTS_PER_DAY, DEFAULT_GAP_HOURS, utc_now()),
+    )
+    conn.commit()
+    return {
+        "ready_min": DEFAULT_READY_MIN,
+        "posts_per_day": DEFAULT_POSTS_PER_DAY,
+        "gap_hours": DEFAULT_GAP_HOURS,
+    }
+
+
+def set_settings(
+    conn: sqlite3.Connection,
+    niche: str,
+    *,
+    ready_min: int | None = None,
+    posts_per_day: int | None = None,
+    gap_hours: float | None = None,
+) -> dict[str, Any]:
+    current = ensure_settings(conn, niche)
+    next_ready = max(1, int(ready_min if ready_min is not None else current["ready_min"]))
+    next_day = max(1, int(posts_per_day if posts_per_day is not None else current["posts_per_day"]))
+    next_gap = max(0.0, float(gap_hours if gap_hours is not None else current["gap_hours"]))
+    conn.execute(
+        """
+        INSERT INTO settings (niche, ready_min, posts_per_day, gap_hours, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(niche) DO UPDATE SET
+            ready_min = excluded.ready_min,
+            posts_per_day = excluded.posts_per_day,
+            gap_hours = excluded.gap_hours,
+            updated_at = excluded.updated_at
+        """,
+        (niche, next_ready, next_day, next_gap, utc_now()),
+    )
+    conn.commit()
+    return {"ready_min": next_ready, "posts_per_day": next_day, "gap_hours": next_gap}
+
+
+def seed_destinations(conn: sqlite3.Connection, niche: str) -> None:
+    if conn.execute("SELECT COUNT(*) FROM destinations WHERE niche = ?", (niche,)).fetchone()[0]:
+        return
+    for position, platform in enumerate(DESTINATIONS):
+        conn.execute(
+            "INSERT INTO destinations (niche, platform, position) VALUES (?, ?, ?)",
+            (niche, platform, position),
+        )
+    conn.commit()
+
+
+def ensure_connections_template(niche: Path) -> None:
+    path = niche / "connections.json"
+    if path.is_file():
+        return
+    body = dict(CONNECTIONS_TEMPLATE)
+    body["comment"] = f"{niche.name} Nango connections. Empty ids until authorized."
+    path.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+
+
+def promote_awaiting(conn: sqlite3.Connection, niche: str) -> int:
+    posts_n = conn.execute(
+        """
+        SELECT COUNT(*) FROM posts p
+        JOIN shorts s ON s.id = p.short_id
+        JOIN sources src ON src.id = s.source_id
+        WHERE src.niche = ?
+        """,
+        (niche,),
+    ).fetchone()[0]
+    if posts_n < 3:
+        return 0
+    cur = conn.execute(
+        """
+        UPDATE shorts SET status = 'rendered'
+        WHERE status = 'awaiting_approval'
+          AND source_id IN (SELECT id FROM sources WHERE niche = ?)
+        """,
+        (niche,),
+    )
+    conn.commit()
+    return int(cur.rowcount)
+
+
+def source_made(conn: sqlite3.Connection, source_id: int) -> int:
+    return int(
+        conn.execute(
+            "SELECT COUNT(*) FROM shorts WHERE source_id = ? AND status != 'removed'",
+            (source_id,),
+        ).fetchone()[0]
+    )
+
+
+def ready_count(conn: sqlite3.Connection, niche: str) -> int:
+    return int(
+        conn.execute(
+            """
+            SELECT COUNT(*) FROM shorts s
+            JOIN sources src ON src.id = s.source_id
+            WHERE src.niche = ? AND s.status = 'rendered'
+              AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.short_id = s.id)
+            """,
+            (niche,),
+        ).fetchone()[0]
+    )
+
+
+def record_post_error(conn: sqlite3.Connection, short_id: int, platform: str, error: str) -> None:
+    text = re.sub(r"(Bearer\s+)\S+", r"\1[redacted]", str(error)[:500])
+    text = re.sub(r"(api[_-]?key|token|secret|refresh)[=:]\s*\S+", r"\1=[redacted]", text, flags=re.I)
+    conn.execute(
+        """
+        INSERT INTO post_errors (short_id, platform, error, at) VALUES (?, ?, ?, ?)
+        ON CONFLICT(short_id, platform) DO UPDATE SET error = excluded.error, at = excluded.at
+        """,
+        (short_id, platform, text, utc_now()),
+    )
+    conn.commit()
+
+
+def clear_post_error(conn: sqlite3.Connection, short_id: int, platform: str) -> None:
+    conn.execute(
+        "DELETE FROM post_errors WHERE short_id = ? AND platform = ?",
+        (short_id, platform),
+    )
+    conn.commit()
+
+
+def youtube_id_from_url(url: str) -> str | None:
+    m = re.search(r"(?:v=|/shorts/|/live/|/embed/|youtu\.be/)([\w-]{11})", url)
+    return m.group(1) if m else None
+
+
+def set_destinations(conn: sqlite3.Connection, niche: str, platforms: list[str]) -> list[str]:
+    wanted = [name for name in platforms if name in DESTINATIONS]
+    if not wanted:
+        wanted = list(DESTINATIONS)
+    conn.execute("DELETE FROM destinations WHERE niche = ?", (niche,))
+    for position, platform in enumerate(wanted):
+        conn.execute(
+            "INSERT INTO destinations (niche, platform, position) VALUES (?, ?, ?)",
+            (niche, platform, position),
+        )
+    conn.commit()
+    return wanted
+
+
 def upsert_project(
     conn: sqlite3.Connection,
     niche: Path,
@@ -588,12 +852,25 @@ def upsert_project(
     conn.commit()
 
 
-def fetch_channel(token: str) -> tuple[str | None, str | None]:
-    data = youtube_get(token, "channels", {"part": "snippet,id", "mine": "true"})
-    if not data or not data.get("items"):
-        return None, None
-    item = data["items"][0]
-    return str(item.get("id") or "") or None, str((item.get("snippet") or {}).get("title") or "") or None
+def youtube_api(niche: Path, path: str, params: dict[str, str]) -> dict[str, Any] | None:
+    """YouTube Data API through that niche's Nango connection."""
+    load_project_env(niche)
+    local = share.load_connections(niche)
+    cfg = local.get("youtube") if isinstance(local.get("youtube"), dict) else {}
+    connection = str(cfg.get("connection_id") or "").strip()
+    if not connection:
+        return None
+    try:
+        body = share.nango_client().proxy(
+            "GET",
+            str(cfg.get("integration_id") or "youtube"),
+            connection,
+            "/youtube/v3/" + path,
+            params=params,
+        )[2]
+    except (Exception, SystemExit):
+        return None
+    return body if isinstance(body, dict) else None
 
 
 def parse_terms(path: Path) -> dict[str, Any]:
@@ -634,45 +911,12 @@ def on_lane_match(title: str, description: str, words: list[str]) -> bool:
     return any(w and w.lower() in blob for w in words)
 
 
-def youtube_refresh(niche: Path) -> tuple[str, str]:
-    """Return (access_token, auth_status) using that niche's .env. auth is ok or blocked."""
-    load_project_env(niche)
-    client_id = os.environ.get("YOUTUBE_CLIENT_ID", "").strip()
-    client_secret = os.environ.get("YOUTUBE_CLIENT_SECRET", "").strip()
-    refresh = os.environ.get("YOUTUBE_REFRESH_TOKEN", "").strip()
-    if not (client_id and client_secret and refresh):
-        return "", "blocked"
-    try:
-        _, _, body = share.http_request(
-            "POST",
-            "https://oauth2.googleapis.com/token",
-            data=urllib.parse.urlencode(
-                {
-                    "client_id": client_id,
-                    "client_secret": client_secret,
-                    "refresh_token": refresh,
-                    "grant_type": "refresh_token",
-                }
-            ).encode("utf-8"),
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-        )
-    except Exception:
-        return "", "blocked"
-    if not isinstance(body, dict) or not body.get("access_token"):
-        return "", "blocked"
-    token = str(body["access_token"])
-    os.environ["YOUTUBE_ACCESS_TOKEN"] = token
-    return token, "ok"
-
-
-def youtube_get(token: str, path: str, params: dict[str, str]) -> dict[str, Any] | None:
-    url = "https://www.googleapis.com/youtube/v3/" + path + "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
-    try:
-        with urllib.request.urlopen(req, timeout=45, context=https_ctx()) as resp:
-            return json.loads(resp.read().decode())
-    except Exception:
-        return None
+def mark_render(frac: float, label: str) -> None:
+    lo = float(RENDER["lo"])
+    hi = float(RENDER["hi"])
+    RENDER["on"] = True
+    RENDER["label"] = label
+    RENDER["pct"] = max(0, min(100, int(round((lo + (hi - lo) * frac) * 100))))
 
 
 def sha256_file(path: Path) -> str:
@@ -697,24 +941,53 @@ def ytdlp_bin() -> str | None:
     return None
 
 
-def download_source(url: str, dest: Path) -> bool:
+def download_source(url: str, dest: Path, span: tuple[float, float] | None = None) -> bool:
+    """Download url to dest. A span downloads only that time range.
+
+    An .m4a dest is audio. Anything else is an AVC mp4 at 720p or smaller.
+    While a render is on, the meter label tracks yt-dlp's own percent.
+    """
     ytdlp = ytdlp_bin()
     if not ytdlp:
         return False
     dest.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [ytdlp, "--no-playlist", "--newline", "--no-warnings"]
+    if span:
+        cmd += ["--download-sections", f"*{max(0.0, span[0]):.3f}-{max(span[0], span[1]):.3f}"]
+    if dest.suffix.lower() == ".m4a":
+        cmd += ["-f", "ba[ext=m4a]/ba/b", "-o", str(dest)]
+    else:
+        if span:
+            cmd.append("--force-keyframes-at-cuts")
+        cmd += [
+            "-f", "bv*[height<=720][vcodec^=avc1][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b",
+            "--merge-output-format", "mp4",
+            "--write-info-json",
+            "-o", str(dest),
+        ]
+    cmd.append(url)
+    base = re.sub(r"\s+\d+%$", "", str(RENDER["label"] or "🎬 downloading"))
+    span_s = (span[1] - span[0]) if span else 0.0
     try:
-        subprocess.run(
-            [
-                ytdlp, "--no-playlist",
-                "-f", "bv*[vcodec^=avc1][ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
-                "--merge-output-format", "mp4",
-                "--write-info-json",
-                "-o", str(dest),
-                url,
-            ],
-            check=True,
-        )
-    except subprocess.CalledProcessError:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    except OSError:
+        return False
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        sys.stderr.write(line if line.endswith("\n") else line + "\n")
+        found = re.search(r"\[download\]\s+(\d+(?:\.\d+)?)%", line)
+        clock = re.search(r"time=(\d+):(\d\d):(\d\d(?:\.\d+)?)", line)
+        got = None
+        if found:
+            got = float(found.group(1))
+        elif clock and span_s > 0:
+            got = 100.0 * (
+                int(clock.group(1)) * 3600 + int(clock.group(2)) * 60 + float(clock.group(3))
+            ) / span_s
+        if got is not None and RENDER["on"]:
+            got = max(0.0, min(100.0, got))
+            mark_render(0.04 + 0.08 * (got / 100.0), f"{base} {int(got)}%")
+    if proc.wait() != 0:
         return False
     return dest.is_file()
 
@@ -968,7 +1241,7 @@ def update_stuck_and_pause(conn: sqlite3.Connection, niche: str) -> None:
     conn.commit()
 
 
-def read_stats(conn: sqlite3.Connection, token: str, niche: str) -> int:
+def read_stats(conn: sqlite3.Connection, niche: Path) -> int:
     count = 0
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=6)).replace(microsecond=0).isoformat()
     rows = conn.execute(
@@ -982,10 +1255,10 @@ def read_stats(conn: sqlite3.Connection, token: str, niche: str) -> int:
             OR (SELECT MAX(read_at) FROM reads r WHERE r.post_id = p.id) < ?
           )
         """,
-        (niche, cutoff),
+        (niche.name, cutoff),
     ).fetchall()
     for row in rows:
-        data = youtube_get(token, "videos", {"part": "statistics", "id": row["platform_id"]})
+        data = youtube_api(niche, "videos", {"part": "statistics", "id": row["platform_id"]})
         if not data or not data.get("items"):
             continue
         stats = (data["items"][0].get("statistics") or {})
@@ -1036,8 +1309,6 @@ def seed_existing_source(conn: sqlite3.Connection, niche: Path) -> int | None:
             (niche.name, youtube_id),
         ).fetchone()
         if row:
-            if row["status"] == "new":
-                return int(row["id"])
             continue
         title = youtube_id
         info = path.with_suffix(".info.json")
@@ -1052,8 +1323,8 @@ def seed_existing_source(conn: sqlite3.Connection, niche: Path) -> int | None:
         dur = shorts.probe_duration(path)
         cur = conn.execute(
             """
-            INSERT INTO sources (niche, youtube_id, url, title, duration_sec, term, status, found_at)
-            VALUES (?, ?, ?, ?, ?, ?, 'new', ?)
+            INSERT INTO sources (niche, youtube_id, url, title, duration_sec, term, status, found_at, shorts_max)
+            VALUES (?, ?, ?, ?, ?, ?, 'new', ?, 3)
             """,
             (
                 niche.name,
@@ -1070,22 +1341,81 @@ def seed_existing_source(conn: sqlite3.Connection, niche: Path) -> int | None:
     return None
 
 
-def scout_source(conn: sqlite3.Connection, niche: Path, terms_doc: dict[str, Any]) -> int | None:
+def scout_source(
+    conn: sqlite3.Connection,
+    niche: Path,
+    terms_doc: dict[str, Any],
+    only_id: int | None = None,
+) -> int | None:
+    if only_id:
+        queued = conn.execute(
+            """
+            SELECT id, youtube_id, title, shorts_max, duration_sec FROM sources
+            WHERE id = ? AND niche = ?
+            """,
+            (only_id, niche.name),
+        ).fetchall()
+    else:
+        queued = conn.execute(
+            """
+            SELECT id, youtube_id, title, shorts_max, duration_sec FROM sources
+            WHERE niche = ? AND status IN ('new', 'download_failed')
+            ORDER BY CASE WHEN source_pos IS NULL THEN 1 ELSE 0 END, source_pos, found_at, id
+            """,
+            (niche.name,),
+        ).fetchall()
+    for waiting in queued:
+        cap = int(waiting["shorts_max"] or 3)
+        if source_made(conn, int(waiting["id"])) >= cap:
+            conn.execute("UPDATE sources SET status = 'capped' WHERE id = ?", (int(waiting["id"]),))
+            conn.commit()
+            continue
+        dest = source_path(niche, waiting["youtube_id"])
+        if not dest.is_file():
+            title = waiting["title"] or waiting["youtube_id"]
+            watch = f"https://www.youtube.com/watch?v={waiting['youtube_id']}"
+            duration = waiting["duration_sec"]
+            info = dest.with_suffix(".info.json")
+            if not info.is_file():
+                alt = Path(str(dest) + ".info.json")
+                info = alt if alt.is_file() else info
+            if info.is_file():
+                try:
+                    duration = json.loads(info.read_text(encoding="utf-8")).get("duration") or duration
+                except json.JSONDecodeError:
+                    pass
+            # A full audiobook is hours long. cut_one pulls a short span of it.
+            if duration and float(duration) <= 30 * 60:
+                if RENDER["on"]:
+                    mark_render(0.04, f"🎬 {title} · downloading")
+                if not download_source(watch, dest):
+                    conn.execute(
+                        "UPDATE sources SET status = 'download_failed' WHERE id = ?",
+                        (int(waiting["id"]),),
+                    )
+                    conn.commit()
+                    continue
+            if dest.is_file():
+                info = dest.with_suffix(".info.json")
+                if not info.is_file():
+                    alt = Path(str(dest) + ".info.json")
+                    info = alt if alt.is_file() else info
+                if info.is_file():
+                    try:
+                        title = str(json.loads(info.read_text(encoding="utf-8")).get("title") or title)
+                    except json.JSONDecodeError:
+                        pass
+                conn.execute(
+                    "UPDATE sources SET title = ?, duration_sec = ?, status = 'new' WHERE id = ?",
+                    (title, shorts.probe_duration(dest), int(waiting["id"])),
+                )
+                conn.commit()
+        return int(waiting["id"])
+    if only_id:
+        return None
     existing = seed_existing_source(conn, niche)
     if existing:
         return existing
-    waiting = conn.execute(
-        """
-        SELECT id, youtube_id FROM sources
-        WHERE niche = ? AND status = 'new'
-        ORDER BY found_at ASC LIMIT 1
-        """,
-        (niche.name,),
-    ).fetchone()
-    if waiting:
-        path = source_path(niche, waiting["youtube_id"])
-        if path.is_file():
-            return int(waiting["id"])
     term = next_term(conn, niche.name, terms_doc["terms"])
     if not term:
         return None
@@ -1140,14 +1470,15 @@ def scout_source(conn: sqlite3.Connection, niche: Path, terms_doc: dict[str, Any
         (niche.name, term),
     )
     dest = source_path(niche, picked["youtube_id"])
-    ok = dest.is_file() or download_source(picked["url"], dest)
+    long = not picked["duration"] or float(picked["duration"]) > 30 * 60
+    ok = dest.is_file() or long or download_source(picked["url"], dest)
     status = "new" if ok else "download_failed"
-    if ok and not picked["duration"]:
+    if ok and dest.is_file() and not picked["duration"]:
         picked["duration"] = shorts.probe_duration(dest)
     cur = conn.execute(
         """
-        INSERT INTO sources (niche, youtube_id, url, title, duration_sec, term, status, found_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO sources (niche, youtube_id, url, title, duration_sec, term, status, found_at, shorts_max)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 3)
         """,
         (
             niche.name,
@@ -1204,16 +1535,27 @@ def cut_one(
     if not src:
         return None, fxcat.CONTROL_SLUG, "no source"
     video = source_path(niche, src["youtube_id"])
+    title = src["title"] or src["youtube_id"]
+    RENDER["title"] = title
+    watch = src["url"] or f"https://www.youtube.com/watch?v={src['youtube_id']}"
+    heard = video
     if not video.is_file():
-        conn.execute("UPDATE sources SET status = 'download_failed' WHERE id = ?", (source_id,))
-        conn.commit()
-        return None, fxcat.CONTROL_SLUG, "download missing"
+        heard = video.with_suffix(".m4a")
+        if not heard.is_file():
+            if RENDER["on"]:
+                mark_render(0.04, f"🎬 {title} · downloading")
+            if not download_source(watch, heard, (0.0, 600.0)):
+                conn.execute("UPDATE sources SET status = 'download_failed' WHERE id = ?", (source_id,))
+                conn.commit()
+                return None, fxcat.CONTROL_SLUG, "download missing"
     apply_niche_style(niche)
     ensure_niche_effects(conn, niche.name)
     ensure_niche_hooks(conn, niche.name)
-    payload = shorts.transcribe_hf(video)
+    if RENDER["on"]:
+        mark_render(0.12, f"🎬 {title} · transcribing")
+    payload = shorts.transcribe_hf(heard)
     words = payload.get("words") or []
-    windows = shorts.windows_from_transcript(payload, float(src["duration_sec"] or shorts.probe_duration(video)))
+    windows = shorts.windows_from_transcript(payload, float(src["duration_sec"] or shorts.probe_duration(heard)))
     used = {
         (round(float(r["start_sec"]), 2), round(float(r["end_sec"]), 2))
         for r in conn.execute(
@@ -1237,6 +1579,7 @@ def cut_one(
         conn.commit()
         return None, fxcat.CONTROL_SLUG, "no unused window"
     start, end = chosen
+    kept = (start, end)
     cues = shorts.group_words(words, max_words=int(shorts.STYLE.get("words") or 3))
     section_cues = [c for c in cues if c["end"] > start and c["start"] < end]
     subject = subject_for_window(words, start, end)
@@ -1257,14 +1600,42 @@ def cut_one(
     with tempfile.TemporaryDirectory(prefix="ceo-") as td:
         work = Path(td)
         try:
+            if not source_path(niche, src["youtube_id"]).is_file():
+                if RENDER["on"]:
+                    mark_render(0.04, f"🎬 {title} · downloading")
+                origin = max(0.0, start - 1.0)
+                span_path = work / "span.mp4"
+                if not download_source(watch, span_path, (origin, end + 1.0)):
+                    return None, effect, "download missing"
+                words = [
+                    {**w, "start": float(w["start"]) - origin, "end": float(w["end"]) - origin}
+                    for w in words
+                ]
+                cues = [
+                    {**c, "start": float(c["start"]) - origin, "end": float(c["end"]) - origin}
+                    for c in cues
+                ]
+                start -= origin
+                end -= origin
+                section_cues = [c for c in cues if c["end"] > start and c["start"] < end]
+                video = span_path
+            if RENDER["on"]:
+                mark_render(0.28, f"🎬 {title} · planning")
             plan = shorts.plan_layout(
                 video, start, end, layout, work, support=support, words=words,
             )
             picture = work / "picture.mp4"
+            if RENDER["on"]:
+                shorts.on_encode = lambda frac, title=title: mark_render(
+                    0.32 + 0.36 * frac, f"🎬 {title} · picture {int(frac * 100)}%"
+                )
             shorts.render_picture(video, start, end, plan, work, picture)
+            shorts.on_encode = None
             effect, effect_reason = choose_effect(conn, niche.name, plan)
             effected = work / "effected.mp4"
             preset = fxcat.preset_by_slug(effect) or {"params": {}}
+            if RENDER["on"]:
+                mark_render(0.70, f"🎬 {title} · effect")
             fxcat.apply(picture, effected, effect, dict(preset.get("params") or {}))
             rng = random.Random(f"{niche.name}-{start:.2f}-{subject[:40]}")
             kind, style, shape, hook_reason = choose_hook(conn, niche.name, rng)
@@ -1280,8 +1651,13 @@ def cut_one(
             words_hook, emphasis = hooks.phrase(subject, kind, rng)
             hook_key = f"{kind}/{style}/{shape}" + (f"/{clip_slug}" if clip_slug and kind == "viral" else "")
             dest = out_dir / f"{title_slug}-s{n:02d}-{layout}-{effect}-{kind}.mp4"
+            if RENDER["on"]:
+                shorts.on_encode = lambda frac, title=title: mark_render(
+                    0.74 + 0.22 * frac, f"🎬 {title} · captions {int(frac * 100)}%"
+                )
             shorts.composite_top(
                 effected, section_cues, start, end, work, dest, layout=layout,
+                plan=plan,
                 hook={
                     "kind": kind,
                     "style": style,
@@ -1294,6 +1670,8 @@ def cut_one(
         except Exception as exc:
             print(f"render failed: {exc}", file=sys.stderr)
             return None, effect, f"render failed: {exc}"
+        finally:
+            shorts.on_encode = None
         if kind == "viral" and clip_url:
             conn.execute(
                 "UPDATE hook_clips SET used_at = ? WHERE url = ?",
@@ -1328,8 +1706,8 @@ def cut_one(
         (
             source_id,
             layout,
-            start,
-            end,
+            kept[0],
+            kept[1],
             str(dest.relative_to(ROOT)),
             digest,
             audio_n,
@@ -1340,7 +1718,7 @@ def cut_one(
             hook_key,
         ),
     )
-    used.add((round(start, 2), round(end, 2)))
+    used.add((round(kept[0], 2), round(kept[1], 2)))
     more = False
     for a, b in windows:
         if not (shorts.MIN_SHORT <= (b - a) <= shorts.MAX_SHORT):
@@ -1348,14 +1726,40 @@ def cut_one(
         if (round(a, 2), round(b, 2)) not in used:
             more = True
             break
+    cap = int(src["shorts_max"] or 3)
+    made = source_made(conn, source_id)
+    if made >= cap:
+        next_status = "capped"
+    elif more:
+        next_status = "new"
+    else:
+        next_status = "cut"
     conn.execute(
         "UPDATE sources SET status = ? WHERE id = ?",
-        ("new" if more else "cut", source_id),
+        (next_status, source_id),
     )
     conn.commit()
+    short_id = int(cur.lastrowid)
+    others = conn.execute(
+        """
+        SELECT s.id FROM shorts s
+        JOIN sources src ON src.id = s.source_id
+        WHERE src.niche = ? AND s.id != ? AND s.status != 'removed'
+          AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.short_id = s.id)
+        ORDER BY CASE WHEN s.queue_pos IS NULL THEN 1 ELSE 0 END, s.queue_pos, s.id
+        """,
+        (src["niche"], short_id),
+    ).fetchall()
+    conn.execute("UPDATE shorts SET queue_pos = 0 WHERE id = ?", (short_id,))
+    for pos, row in enumerate(others, start=1):
+        conn.execute("UPDATE shorts SET queue_pos = ? WHERE id = ?", (pos, int(row["id"])))
+    conn.commit()
+    if RENDER["on"]:
+        mark_render(1.0, f"🎬 {title} · done")
+    ensure_copy(conn, short_id)
     print("qa frames:", ", ".join(str(p.relative_to(ROOT)) for p in frames))
     print(f"audio streams: {audio_n}")
-    return int(cur.lastrowid), effect, effect_reason
+    return short_id, effect, effect_reason
 
 
 def niche_for_short(conn: sqlite3.Connection, short_id: int) -> Path | None:
@@ -1372,7 +1776,171 @@ def niche_for_short(conn: sqlite3.Connection, short_id: int) -> Path | None:
     return resolve_niche(row["niche"])
 
 
-def caption_for(conn: sqlite3.Connection, short_id: int) -> tuple[str, str, list[str]]:
+def link_for(platform: str, platform_id: str | None, url: str | None = None, result: Any = None) -> str:
+    pid = str(platform_id or "").strip()
+    if platform == "youtube" and re.fullmatch(r"[\w-]{11}", pid):
+        return f"https://www.youtube.com/watch?v={pid}"
+    if isinstance(url, str) and url.startswith("http"):
+        return url
+    if isinstance(result, (dict, list)):
+        for found in re.findall(r"https://[^\"\\\s]+", json.dumps(result)):
+            host = found.lower()
+            if any(
+                name in host
+                for name in (
+                    "youtube.com",
+                    "youtu.be",
+                    "tiktok.com",
+                    "instagram.com",
+                    "facebook.com",
+                    "x.com",
+                    "twitter.com",
+                    "reddit.com",
+                    "linkedin.com",
+                    "pinterest.com",
+                )
+            ) and "upload" not in host and "nango" not in host:
+                return found.rstrip(".,)")
+    if platform == "pinterest" and pid.isdigit():
+        return f"https://www.pinterest.com/pin/{pid}/"
+    if platform == "x" and pid.isdigit():
+        return f"https://x.com/i/web/status/{pid}"
+    if platform == "facebook" and pid and " " not in pid:
+        return f"https://www.facebook.com/{pid}"
+    if platform == "instagram" and pid and not pid.isdigit():
+        return f"https://www.instagram.com/reel/{pid}/"
+    if platform == "linkedin" and pid.startswith("urn:"):
+        return "https://www.linkedin.com/feed/update/" + urllib.parse.quote(pid, safe="") + "/"
+    if platform == "tiktok":
+        match = re.search(r"(\d{15,})", pid)
+        if match and not pid.startswith("v_"):
+            return f"https://www.tiktok.com/video/{match.group(1)}"
+    if platform == "reddit" and isinstance(url, str) and url.startswith("http"):
+        return url
+    return ""
+
+
+def repair_links(conn: sqlite3.Connection) -> None:
+    for row in conn.execute("SELECT id, platform, platform_id, url FROM posts"):
+        built = link_for(row["platform"], row["platform_id"], row["url"])
+        if built and not str(row["url"] or "").startswith("http"):
+            conn.execute("UPDATE posts SET url = ? WHERE id = ?", (built, row["id"]))
+    conn.commit()
+
+
+def refresh_tiktok_links(conn: sqlite3.Connection) -> None:
+    rows = conn.execute(
+        """
+        SELECT p.id, p.platform_id, p.short_id, src.niche
+        FROM posts p
+        JOIN shorts s ON s.id = p.short_id
+        JOIN sources src ON src.id = s.source_id
+        WHERE p.platform = 'tiktok' AND (p.url IS NULL OR p.url = '')
+        """
+    ).fetchall()
+    if not rows:
+        return
+    by_niche: dict[str, list[sqlite3.Row]] = {}
+    for row in rows:
+        by_niche.setdefault(row["niche"], []).append(row)
+    for name, items in by_niche.items():
+        niche = resolve_niche(name)
+        if not niche:
+            continue
+        try:
+            _required, client, local, _notes = publishable_destinations(conn, niche)
+        except Exception:
+            continue
+        cfg = local.get("tiktok") if isinstance(local.get("tiktok"), dict) else None
+        if client is None or not isinstance(cfg, dict) or not cfg.get("connection_id"):
+            continue
+        for item in items:
+            try:
+                _code, _headers, body = client.proxy(
+                    "POST",
+                    str(cfg.get("integration_id") or ""),
+                    str(cfg["connection_id"]),
+                    "/v2/post/publish/status/fetch/",
+                    json_body={"publish_id": item["platform_id"]},
+                )
+            except Exception:
+                continue
+            data = body.get("data") if isinstance(body, dict) else None
+            public_ids = []
+            if isinstance(data, dict):
+                public_ids = data.get("publicaly_available_post_id") or data.get("publicly_available_post_id") or []
+            if isinstance(public_ids, list) and public_ids:
+                url = f"https://www.tiktok.com/video/{public_ids[0]}"
+                conn.execute(
+                    "UPDATE posts SET url = ?, platform_id = ? WHERE id = ?",
+                    (url, str(public_ids[0]), item["id"]),
+                )
+    conn.commit()
+
+
+def taken_titles(conn: sqlite3.Connection, niche: str, short_id: int) -> list[str]:
+    """Titles already on the queue or already posted. A new title may not match these."""
+    return [
+        row["post_title"]
+        for row in conn.execute(
+            """
+            SELECT s.post_title
+            FROM shorts s
+            JOIN sources src ON src.id = s.source_id
+            WHERE src.niche = ?
+              AND s.id != ?
+              AND s.status != 'removed'
+              AND trim(COALESCE(s.post_title, '')) != ''
+              AND (
+                s.status IN ('rendered', 'awaiting_approval', 'failed', 'posted')
+                OR EXISTS (SELECT 1 FROM posts p WHERE p.short_id = s.id)
+              )
+            """,
+            (niche, short_id),
+        )
+    ]
+
+
+def ensure_copy(conn: sqlite3.Connection, short_id: int) -> None:
+    row = conn.execute(
+        """
+        SELECT s.post_title, s.subject, s.start_sec, s.end_sec, src.title, src.niche, src.youtube_id
+        FROM shorts s JOIN sources src ON src.id = s.source_id
+        WHERE s.id = ?
+        """,
+        (short_id,),
+    ).fetchone()
+    if not row or (row["post_title"] or "").strip():
+        return
+    spoken = row["subject"] or ""
+    niche = resolve_niche(row["niche"])
+    if niche:
+        blob = Path(str(source_path(niche, row["youtube_id"]).with_suffix("")) + ".transcript.json")
+        if blob.is_file():
+            try:
+                words = json.loads(blob.read_text(encoding="utf-8")).get("words") or []
+            except json.JSONDecodeError:
+                words = []
+            if words:
+                longer = subject_for_window(words, float(row["start_sec"]), float(row["end_sec"]), 4000)
+                if longer:
+                    spoken = longer
+    title, description, tags = post_copy.write_copy(
+        row["niche"],
+        spoken,
+        row["title"] or "",
+        taken_titles(conn, row["niche"], short_id),
+        short_id,
+    )
+    conn.execute(
+        "UPDATE shorts SET post_title = ?, post_description = ?, post_tags = ? WHERE id = ?",
+        (title, description, json.dumps(tags), short_id),
+    )
+    conn.commit()
+
+
+def caption_for(conn: sqlite3.Connection, short_id: int, platform: str = "youtube") -> tuple[str, str, list[str]]:
+    ensure_copy(conn, short_id)
     row = conn.execute(
         """
         SELECT s.*, src.title, src.youtube_id, src.niche
@@ -1381,24 +1949,38 @@ def caption_for(conn: sqlite3.Connection, short_id: int) -> tuple[str, str, list
         """,
         (short_id,),
     ).fetchone()
-    base = (row["title"] or row["youtube_id"] or "clip")[:80]
     prefix = os.environ.get("YOUTUBE_TITLE_PREFIX", "").strip()
-    if prefix and prefix not in base:
+    base = (row["post_title"] or row["title"] or row["youtube_id"] or "clip").strip()
+    if platform == "youtube" and prefix and prefix not in base:
         title = f"{prefix} {base}".strip()
     else:
         title = base
+    if platform == "youtube" and len(title) > 100:
+        title = title[:97].rstrip() + "..."
+    elif platform == "pinterest" and len(title) > 100:
+        title = title[:97].rstrip() + "..."
+    elif platform == "reddit" and len(title) > 300:
+        title = title[:297].rstrip() + "..."
     disclaimer = os.environ.get("YOUTUBE_DISCLAIMER", "").strip() or share.DEFAULT_DISCLAIMER
-    effect = row["effect"] if "effect" in row.keys() else None
-    effect_bit = f" · effect {effect}" if effect else ""
-    hook = row["hook"] if "hook" in row.keys() else None
-    hook_bit = f" · hook {hook}" if hook else ""
-    description = (
-        f"{row['niche']} short · layout {row['layout']}{effect_bit}{hook_bit}\n\n"
-        f"Source: https://www.youtube.com/watch?v={row['youtube_id']}\n\n"
-        f"{disclaimer}"
+    description = post_copy.fit(
+        row["niche"],
+        platform,
+        title,
+        (row["post_description"] or "").strip(),
+        row["youtube_id"] or "",
+        disclaimer,
     )
-    tags_raw = os.environ.get("YOUTUBE_TAGS", "").strip()
-    tags = [t.strip() for t in tags_raw.split(",") if t.strip()] if tags_raw else [row["niche"]]
+    tags: list[str] = []
+    raw_tags = row["post_tags"] if "post_tags" in row.keys() else None
+    if raw_tags:
+        try:
+            loaded = json.loads(raw_tags)
+            if isinstance(loaded, list):
+                tags = [str(tag) for tag in loaded if str(tag).strip()]
+        except json.JSONDecodeError:
+            tags = []
+    if not tags:
+        tags = post_copy.pick_tags(row["niche"], row["subject"] or row["title"] or "")
     return title, description, tags
 
 
@@ -1552,55 +2134,6 @@ def review_effects(conn: sqlite3.Connection, niche: str) -> str:
     return summary
 
 
-def post_short(
-    conn: sqlite3.Connection,
-    short_id: int,
-    auth: str,
-    channel_id: str | None = None,
-    channel_title: str | None = None,
-) -> bool:
-    if auth != "ok":
-        print("auth blocked; not posting")
-        return False
-    row = conn.execute("SELECT * FROM shorts WHERE id = ?", (short_id,)).fetchone()
-    if not row or not row["path"]:
-        return False
-    existing = conn.execute(
-        "SELECT id FROM posts WHERE short_id = ? AND platform = 'youtube'",
-        (short_id,),
-    ).fetchone()
-    if existing:
-        print(f"already posted short {short_id}")
-        return True
-    path = ROOT / row["path"]
-    if not path.is_file():
-        print(f"missing file for short {short_id}: {path}")
-        return False
-    title, description, tags = caption_for(conn, short_id)
-    try:
-        result = share.publish_youtube_direct(path, title, description, tags, "public")
-    except Exception as exc:
-        print(f"youtube upload failed: {exc}", file=sys.stderr)
-        conn.execute("UPDATE shorts SET status = 'failed' WHERE id = ?", (short_id,))
-        conn.commit()
-        return False
-    platform_id = None
-    if isinstance(result, dict):
-        platform_id = result.get("id")
-    url = f"https://www.youtube.com/watch?v={platform_id}" if platform_id else None
-    conn.execute(
-        """
-        INSERT INTO posts (short_id, platform, platform_id, url, caption, posted_at, channel_id, channel_title)
-        VALUES (?, 'youtube', ?, ?, ?, ?, ?, ?)
-        """,
-        (short_id, platform_id, url, title, utc_now(), channel_id, channel_title),
-    )
-    conn.execute("UPDATE shorts SET status = 'posted' WHERE id = ?", (short_id,))
-    conn.commit()
-    print(f"posted short {short_id} -> {url} (channel={channel_title or channel_id or '?'})")
-    return True
-
-
 def _effect_status_lines(conn: sqlite3.Connection) -> list[str]:
     lines: list[str] = []
     niches = [r["niche"] for r in conn.execute("SELECT DISTINCT niche FROM niche_effects ORDER BY niche")]
@@ -1686,18 +2219,63 @@ def write_status(conn: sqlite3.Connection, summary: str) -> None:
     if not projects:
         lines.append("None registered yet.")
     for row in projects:
+        settings = ensure_settings(conn, row["slug"])
+        ready = ready_count(conn, row["slug"])
         lines.append(
             f"- {row['slug']} · channel={row['channel_title'] or 'unknown'} "
-            f"({row['channel_id'] or 'no id'}) · {row['path']}"
+            f"({row['channel_id'] or 'no id'}) · ready={ready}/{settings['ready_min']} · {row['path']}"
+        )
+    lines.extend(["", "## Settings", ""])
+    for row in conn.execute(
+        "SELECT niche, ready_min, posts_per_day, gap_hours FROM settings ORDER BY niche"
+    ):
+        lines.append(
+            f"- {row['niche']}: ready_min={row['ready_min']} posts_per_day={row['posts_per_day']} "
+            f"gap_hours={row['gap_hours']}"
         )
     lines.extend(["", "## Effects", ""])
     lines.extend(_effect_status_lines(conn))
     lines.extend(["", "## Hooks", ""])
     lines.extend(_hook_status_lines(conn))
+    lines.extend(["", "## Destinations", ""])
+    dest_rows = conn.execute(
+        "SELECT niche, platform FROM destinations ORDER BY niche, position, platform"
+    ).fetchall()
+    if not dest_rows:
+        lines.append("None yet.")
+    current = ""
+    names: list[str] = []
+    for row in dest_rows:
+        if row["niche"] != current:
+            if names:
+                lines.append(f"- {current}: {', '.join(names)}")
+            current = row["niche"]
+            names = [row["platform"]]
+        else:
+            names.append(row["platform"])
+    if names:
+        lines.append(f"- {current}: {', '.join(names)}")
+    lines.extend(["", "## Ready queue", ""])
+    ready_rows = conn.execute(
+        """
+        SELECT s.id, s.layout, s.effect, s.hook, s.path, src.title, src.niche FROM shorts s
+        JOIN sources src ON src.id = s.source_id
+        WHERE s.status = 'rendered'
+          AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.short_id = s.id)
+        ORDER BY CASE WHEN s.queue_pos IS NULL THEN 1 ELSE 0 END, s.queue_pos, s.id
+        """
+    ).fetchall()
+    if not ready_rows:
+        lines.append("None.")
+    for row in ready_rows:
+        lines.append(
+            f"- short {row['id']} · {row['niche']} · {row['layout']} · "
+            f"{row['effect'] or 'none'} · {row['hook'] or '—'} · {row['path']} · {row['title']}"
+        )
     lines.extend(["", "## Recent posts", ""])
     rows = conn.execute(
         """
-        SELECT p.posted_at, p.url, p.platform_id, p.channel_title, s.layout, s.effect, s.hook, src.niche, src.title,
+        SELECT p.posted_at, p.platform, p.url, p.platform_id, p.channel_title, s.layout, s.effect, s.hook, src.niche, src.title,
                (SELECT views FROM reads r WHERE r.post_id = p.id ORDER BY read_at DESC LIMIT 1) AS views,
                (SELECT likes FROM reads r WHERE r.post_id = p.id ORDER BY read_at DESC LIMIT 1) AS likes
         FROM posts p
@@ -1712,7 +2290,7 @@ def write_status(conn: sqlite3.Connection, summary: str) -> None:
         effect = row["effect"] or "none"
         hook = row["hook"] or "—"
         lines.append(
-            f"- {row['posted_at']} · {row['niche']} · {row['channel_title'] or 'channel?'} · "
+            f"- {row['posted_at']} · {row['platform']} · {row['niche']} · {row['channel_title'] or 'channel?'} · "
             f"{row['layout']} · {effect} · {hook} · views={row['views']} likes={row['likes']} · "
             f"{row['url'] or row['platform_id']}"
         )
@@ -1741,6 +2319,196 @@ def write_status(conn: sqlite3.Connection, summary: str) -> None:
             f"- {row['decided_at']} · {row['niche']} · {layout}{effect_bit} · {row['reason']}"
         )
     STATUS_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _tag_list(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    try:
+        loaded = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    return [str(tag) for tag in loaded] if isinstance(loaded, list) else []
+
+
+_tiktok_refreshed = False
+
+
+def status_payload(conn: sqlite3.Connection) -> dict[str, Any]:
+    global _tiktok_refreshed
+    if not _tiktok_refreshed:
+        _tiktok_refreshed = True
+        try:
+            refresh_tiktok_links(conn)
+        except Exception:
+            pass
+    niches: list[dict[str, Any]] = []
+    for niche in niche_dirs():
+        settings = ensure_settings(conn, niche.name)
+        dests = destination_order(conn, niche.name)
+        project = conn.execute(
+            "SELECT channel_id, channel_title FROM projects WHERE slug = ?",
+            (niche.name,),
+        ).fetchone()
+        shorts_out: list[dict[str, Any]] = []
+        for row in conn.execute(
+            """
+            SELECT s.id, s.status, s.layout, s.effect, s.hook, s.path, s.created_at,
+                   s.subject, s.post_title, s.post_description, s.post_tags, s.queue_pos,
+                   src.title, src.url, src.youtube_id
+            FROM shorts s
+            JOIN sources src ON src.id = s.source_id
+            WHERE src.niche = ? AND s.status != 'removed'
+              AND (
+                NOT EXISTS (SELECT 1 FROM posts p WHERE p.short_id = s.id)
+                OR s.id IN (
+                    SELECT s2.id FROM shorts s2
+                    JOIN sources src2 ON src2.id = s2.source_id
+                    JOIN posts p2 ON p2.short_id = s2.id
+                    WHERE src2.niche = ?
+                    GROUP BY s2.id
+                    ORDER BY MAX(p2.posted_at) DESC
+                    LIMIT 40
+                )
+              )
+            ORDER BY CASE WHEN s.queue_pos IS NULL THEN 1 ELSE 0 END, s.queue_pos, s.id
+            """,
+            (niche.name, niche.name),
+        ):
+            if not (row["post_title"] or "").strip():
+                ensure_copy(conn, int(row["id"]))
+                row = conn.execute(
+                    """
+                    SELECT s.id, s.status, s.layout, s.effect, s.hook, s.path, s.created_at,
+                           s.subject, s.post_title, s.post_description, s.post_tags, s.queue_pos,
+                           src.title, src.url, src.youtube_id
+                    FROM shorts s JOIN sources src ON src.id = s.source_id
+                    WHERE s.id = ?
+                    """,
+                    (row["id"],),
+                ).fetchone()
+            posts = {
+                item["platform"]: {
+                    "url": link_for(item["platform"], item["platform_id"], item["url"]) or item["url"],
+                    "platform_id": item["platform_id"],
+                    "posted_at": item["posted_at"],
+                }
+                for item in conn.execute(
+                    "SELECT platform, url, platform_id, posted_at FROM posts WHERE short_id = ?",
+                    (row["id"],),
+                )
+            }
+            errors = {
+                item["platform"]: {"error": item["error"], "at": item["at"]}
+                for item in conn.execute(
+                    "SELECT platform, error, at FROM post_errors WHERE short_id = ?",
+                    (row["id"],),
+                )
+            }
+            platforms: list[dict[str, Any]] = []
+            for name in dests:
+                if name in posts:
+                    platforms.append(
+                        {
+                            "platform": name,
+                            "state": "posted",
+                            "url": posts[name]["url"],
+                            "platform_id": posts[name]["platform_id"],
+                            "posted_at": posts[name]["posted_at"],
+                        }
+                    )
+                elif name not in share.PLATFORMS and name != "youtube":
+                    platforms.append({"platform": name, "state": "unwired"})
+                elif name in errors:
+                    platforms.append(
+                        {
+                            "platform": name,
+                            "state": "error",
+                            "error": errors[name]["error"],
+                            "at": errors[name]["at"],
+                        }
+                    )
+                else:
+                    platforms.append({"platform": name, "state": "missing"})
+            shorts_out.append(
+                {
+                    "id": int(row["id"]),
+                    "status": row["status"],
+                    "layout": row["layout"],
+                    "effect": row["effect"] or "none",
+                    "hook": row["hook"] or "",
+                    "path": row["path"],
+                    "title": row["title"],
+                    "source_url": row["url"],
+                    "youtube_id": row["youtube_id"],
+                    "subject": row["subject"] or "",
+                    "post_title": row["post_title"] or "",
+                    "post_description": row["post_description"] or "",
+                    "post_tags": _tag_list(row["post_tags"]),
+                    "media": f"/api/media/{int(row['id'])}",
+                    "created_at": row["created_at"],
+                    "queue_pos": row["queue_pos"],
+                    "platforms": platforms,
+                }
+            )
+        sources = [
+            {
+                "id": int(row["id"]),
+                "youtube_id": row["youtube_id"],
+                "title": row["title"],
+                "url": row["url"],
+                "status": row["status"],
+                "shorts_max": int(row["shorts_max"] or 3),
+                "made": int(row["made"] or 0),
+            }
+            for row in conn.execute(
+                """
+                SELECT id, youtube_id, title, url, status, shorts_max,
+                       (SELECT COUNT(*) FROM shorts sh
+                        WHERE sh.source_id = sources.id AND sh.status != 'removed') AS made
+                FROM sources
+                WHERE niche = ? AND status IN ('new', 'download_failed')
+                ORDER BY CASE WHEN source_pos IS NULL THEN 1 ELSE 0 END, source_pos, found_at, id
+                """,
+                (niche.name,),
+            )
+        ]
+        posted: dict[str, dict[str, Any]] = {}
+        for row in conn.execute(
+            """
+            SELECT s.id, s.post_title, src.title, MIN(p.posted_at) AS first_at
+            FROM posts p
+            JOIN shorts s ON s.id = p.short_id
+            JOIN sources src ON src.id = s.source_id
+            WHERE src.niche = ?
+            GROUP BY s.id
+            ORDER BY first_at
+            """,
+            (niche.name,),
+        ):
+            first = parse_time(row["first_at"])
+            if not first:
+                continue
+            day = first.astimezone(ZoneInfo("America/Chicago")).date().isoformat()
+            slot = posted.setdefault(day, {"day": day, "count": 0, "titles": []})
+            slot["count"] += 1
+            slot["titles"].append(
+                {"id": int(row["id"]), "title": f"#{row['id']} {row['post_title'] or row['title'] or 'untitled'}"}
+            )
+        niches.append(
+            {
+                "name": niche.name,
+                "channel_id": project["channel_id"] if project else None,
+                "channel_title": project["channel_title"] if project else None,
+                "settings": settings,
+                "destinations": dests,
+                "ready": ready_count(conn, niche.name),
+                "shorts": shorts_out,
+                "queued_sources": sources,
+                "posted_days": [posted[day] for day in sorted(posted)],
+            }
+        )
+    return {"updated_at": utc_now(), "niches": niches}
 
 
 def cmd_status(_: argparse.Namespace) -> int:
@@ -1782,21 +2550,307 @@ def cmd_approve(args: argparse.Namespace) -> int:
         print(f"no niche folder for short {short_id}", file=sys.stderr)
         return 1
     conn.execute(
-        "UPDATE shorts SET status = 'rendered' WHERE id = ? AND status = 'awaiting_approval'",
+        "UPDATE shorts SET status = 'rendered' WHERE id = ? AND status IN ('awaiting_approval', 'removed')",
         (short_id,),
     )
     conn.commit()
-    token, auth = youtube_refresh(niche)
-    channel_id = channel_title = None
-    if auth == "ok" and token:
-        channel_id, channel_title = fetch_channel(token)
-        upsert_project(conn, niche, channel_id, channel_title)
-    ok = post_short(conn, short_id, auth, channel_id, channel_title)
-    write_status(conn, f"Approved short {short_id} for {niche.name}; posted={ok}.")
-    return 0 if ok or auth == "blocked" else 1
+    write_status(conn, f"Approved short {short_id} for {niche.name}; ready={ready_count(conn, niche.name)}.")
+    print(f"short {short_id} -> rendered for {niche.name}")
+    return 0
+
+
+def cmd_post(args: argparse.Namespace) -> int:
+    conn = connect()
+    short_id = int(args.short_id)
+    row = conn.execute("SELECT * FROM shorts WHERE id = ?", (short_id,)).fetchone()
+    if not row:
+        print(f"unknown short {short_id}", file=sys.stderr)
+        return 1
+    niche = niche_for_short(conn, short_id)
+    if not niche:
+        print(f"no niche folder for short {short_id}", file=sys.stderr)
+        return 1
+    if row["status"] == "awaiting_approval":
+        conn.execute("UPDATE shorts SET status = 'rendered' WHERE id = ?", (short_id,))
+        conn.commit()
+    only = str(getattr(args, "platform", "") or "").strip()
+    if only and only not in destination_order(conn, niche.name):
+        print(f"unknown destination {only}", file=sys.stderr)
+        return 1
+    required, client, local, notes = publishable_destinations(conn, niche)
+    for note in notes:
+        print(note)
+    if only:
+        required = [only]
+    if not required:
+        print("no publishable destinations", file=sys.stderr)
+        return 1
+    if client is None:
+        try:
+            client = share.nango_client()
+        except SystemExit as exc:
+            print(exc, file=sys.stderr)
+            return 1
+    placed = place_short(conn, niche, short_id, required, client, local)
+    have = {
+        item["platform"]
+        for item in conn.execute("SELECT platform FROM posts WHERE short_id = ?", (short_id,))
+    }
+    missing = [name for name in required if name not in have]
+    summary = (
+        f"{niche.name}: short {short_id} posted now {', '.join(placed) or 'nothing'}"
+        + (f"; still needs {', '.join(missing)}" if missing else "")
+    )
+    write_status(conn, summary)
+    print(summary)
+    args.note = summary
+    return 0 if placed else 1
+
+
+def cmd_fill(args: argparse.Namespace) -> int:
+    conn = connect()
+    niche = pick_niche(conn, getattr(args, "project", None))
+    if not niche:
+        print("No niche folder with both config.json and search-terms.md.", file=sys.stderr)
+        return 1
+    settings = ensure_settings(conn, niche.name)
+    ready_min = int(settings["ready_min"])
+    fill_all = bool(getattr(args, "all", False))
+    raw_count = getattr(args, "count", None)
+    raw_source = getattr(args, "source_id", None)
+    count = None
+    source_id = None
+    if raw_count not in (None, ""):
+        try:
+            count = max(1, int(raw_count))
+        except (TypeError, ValueError):
+            print("bad count", file=sys.stderr)
+            return 1
+    if raw_source not in (None, ""):
+        try:
+            source_id = int(raw_source)
+        except (TypeError, ValueError):
+            print("bad source", file=sys.stderr)
+            return 1
+    if source_id:
+        steps = 1
+    elif count is not None:
+        steps = count
+    elif fill_all:
+        steps = max(0, ready_min - ready_count(conn, niche.name))
+    else:
+        steps = 1
+    made: list[int] = []
+    notes: list[str] = []
+    if not RENDER["gate"].acquire(blocking=False):
+        args.note = "A render is already running"
+        print(args.note)
+        return 1
+    RENDER["on"] = True
+    RENDER["pct"] = 0
+    RENDER["label"] = "🎬 starting"
+    RENDER["lo"] = 0.0
+    RENDER["hi"] = 1.0
+    try:
+        for i in range(steps):
+            RENDER["lo"] = i / steps
+            RENDER["hi"] = (i + 1) / steps
+            short_id, note = fill_one(conn, niche, source_id if i == 0 else None)
+            notes.append(note)
+            print(note)
+            if not short_id:
+                break
+            made.append(short_id)
+    finally:
+        RENDER["on"] = False
+        RENDER["gate"].release()
+    summary = (
+        f"{niche.name}: fill made {len(made)}; ready={ready_count(conn, niche.name)}/{ready_min}"
+        + (f"; {notes[-1]}" if notes else "")
+    )
+    write_status(conn, summary)
+    print(summary)
+    args.note = summary
+    if source_id or count is not None:
+        return 0 if made else 1
+    return 0 if made or ready_count(conn, niche.name) >= ready_min else 1
+
+
+def cmd_queue_add(args: argparse.Namespace) -> int:
+    conn = connect()
+    niche = resolve_niche(getattr(args, "project", None))
+    if not niche:
+        print('Need --project "Aquarius Academy" or Gudasol.', file=sys.stderr)
+        return 1
+    items = getattr(args, "items", None)
+    if not items:
+        items = [{"url": getattr(args, "url", ""), "max": getattr(args, "max", 3)}]
+    if isinstance(items, dict):
+        items = [items]
+    grown: list[dict[str, Any]] = []
+    ytdlp = ytdlp_bin()
+    for item in items:
+        if not isinstance(item, dict):
+            item = {"url": item}
+        url = str(item.get("url") or "").strip()
+        try:
+            cap = int(item.get("max") if item.get("max") is not None else getattr(args, "max", 3) or 3)
+        except (TypeError, ValueError):
+            cap = 3
+        if cap < 1:
+            cap = 3
+        found = re.search(r"[?&]list=([A-Za-z0-9_-]+)", url)
+        list_id = found.group(1) if found and not found.group(1).startswith(("RD", "LL", "WL")) else ""
+        if list_id and ytdlp:
+            try:
+                raw = subprocess.check_output(
+                    [
+                        ytdlp, "--flat-playlist", "--no-warnings",
+                        "--print", "%(id)s\t%(title)s",
+                        f"https://www.youtube.com/playlist?list={list_id}",
+                    ],
+                    text=True,
+                    stderr=subprocess.STDOUT,
+                )
+            except subprocess.CalledProcessError:
+                grown.append({"url": "", "max": cap, "title": "", "note": f"playlist {list_id} failed"})
+                continue
+            added = 0
+            for line in raw.splitlines():
+                vid, _, title = line.partition("\t")
+                vid = vid.strip()
+                if not re.fullmatch(r"[\w-]{11}", vid):
+                    continue
+                grown.append({
+                    "url": f"https://www.youtube.com/watch?v={vid}",
+                    "max": cap,
+                    "title": (title or vid).strip(),
+                })
+                added += 1
+            if not added:
+                grown.append({"url": "", "max": cap, "title": "", "note": f"playlist {list_id} had no videos"})
+            continue
+        grown.append({"url": url, "max": cap, "title": str(item.get("title") or "")})
+    items = grown
+    upsert_project(conn, niche)
+    notes: list[str] = []
+    ok_n = 0
+    for item in items:
+        if not isinstance(item, dict):
+            item = {"url": item}
+        if item.get("note"):
+            notes.append(str(item["note"]))
+            continue
+        url = str(item.get("url") or "").strip()
+        try:
+            cap = int(item.get("max") if item.get("max") is not None else getattr(args, "max", 3) or 3)
+        except (TypeError, ValueError):
+            cap = 3
+        if cap < 1:
+            cap = 3
+        youtube_id = youtube_id_from_url(url)
+        if not youtube_id:
+            notes.append(f"skip {url or 'blank'}: need a YouTube url")
+            continue
+        dest = source_path(niche, youtube_id)
+        watch = f"https://www.youtube.com/watch?v={youtube_id}"
+        title = str(item.get("title") or "").strip() or youtube_id
+        existing = conn.execute(
+            "SELECT id, title FROM sources WHERE niche = ? AND youtube_id = ?",
+            (niche.name, youtube_id),
+        ).fetchone()
+        if existing:
+            made = source_made(conn, int(existing["id"]))
+            status = "capped" if made >= cap else "new"
+            keep = existing["title"] if existing["title"] and existing["title"] != youtube_id else title
+            conn.execute(
+                "UPDATE sources SET status = ?, shorts_max = ?, title = ? WHERE id = ?",
+                (status, cap, keep, int(existing["id"])),
+            )
+            conn.commit()
+            notes.append(f"source {existing['id']} {made}/{cap} ({status})")
+            ok_n += 1
+            continue
+        if dest.is_file():
+            info = dest.with_suffix(".info.json")
+            if not info.is_file():
+                alt = Path(str(dest) + ".info.json")
+                info = alt if alt.is_file() else info
+            if info.is_file():
+                try:
+                    title = str(json.loads(info.read_text(encoding="utf-8")).get("title") or title)
+                except json.JSONDecodeError:
+                    pass
+        duration = shorts.probe_duration(dest) if dest.is_file() else None
+        pos = int(
+            conn.execute(
+                "SELECT COALESCE(MAX(source_pos), -1) + 1 FROM sources WHERE niche = ?",
+                (niche.name,),
+            ).fetchone()[0]
+        )
+        cur = conn.execute(
+            """
+            INSERT INTO sources (
+                niche, youtube_id, url, title, duration_sec, term, status, found_at, shorts_max, source_pos
+            )
+            VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)
+            """,
+            (
+                niche.name,
+                youtube_id,
+                watch,
+                title,
+                duration,
+                "queue-add",
+                utc_now(),
+                cap,
+                pos,
+            ),
+        )
+        conn.commit()
+        notes.append(f"queued {cur.lastrowid} {title} max={cap}")
+        ok_n += 1
+    summary = f"{niche.name}: " + ("; ".join(notes) if notes else "no urls")
+    write_status(conn, summary)
+    print(summary)
+    args.note = summary
+    return 0 if ok_n else 1
+
+
+def cmd_queue_remove(args: argparse.Namespace) -> int:
+    conn = connect()
+    short_id = int(args.short_id)
+    row = conn.execute("SELECT * FROM shorts WHERE id = ?", (short_id,)).fetchone()
+    if not row:
+        print(f"unknown short {short_id}", file=sys.stderr)
+        return 1
+    niche = niche_for_short(conn, short_id)
+    source = conn.execute(
+        """
+        SELECT src.id, src.youtube_id, src.niche FROM shorts s
+        JOIN sources src ON src.id = s.source_id
+        WHERE s.id = ?
+        """,
+        (short_id,),
+    ).fetchone()
+    conn.execute("UPDATE shorts SET status = 'removed' WHERE id = ?", (short_id,))
+    conn.commit()
+    removed_file = ""
+    if source and niche:
+        src_file = source_path(niche, source["youtube_id"])
+        if src_file.is_file():
+            src_file.unlink()
+            removed_file = src_file.name
+        conn.execute("UPDATE sources SET status = 'source_removed' WHERE id = ?", (int(source["id"]),))
+        conn.commit()
+    name = niche.name if niche else "?"
+    write_status(conn, f"{name}: removed short {short_id}; source file {removed_file or 'already gone'}.")
+    print(f"short {short_id} -> removed; source {removed_file or 'already gone'}")
+    return 0
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    """Fill one short into the ready buffer. Does not upload."""
     conn = connect()
     started = utc_now()
     cur = conn.execute(
@@ -1816,96 +2870,26 @@ def cmd_run(args: argparse.Namespace) -> int:
         write_status(conn, summary)
         print(summary)
         return 1
-    upsert_project(conn, niche)
-    terms_doc = parse_terms(niche / "search-terms.md")
-    token, auth = youtube_refresh(niche)
-    channel_id = channel_title = None
-    if auth == "ok" and token:
-        channel_id, channel_title = fetch_channel(token)
-        upsert_project(conn, niche, channel_id, channel_title)
+    data = youtube_api(niche, "channels", {"part": "snippet,id", "mine": "true"})
+    items = (data or {}).get("items") or []
+    channel_id = str(items[0].get("id") or "") or None if items else None
+    channel_title = str((items[0].get("snippet") or {}).get("title") or "") or None if items else None
+    auth = "ok" if channel_id else "blocked"
+    upsert_project(conn, niche, channel_id, channel_title)
+    if channel_id:
+        read_stats(conn, niche)
+        update_stuck_and_pause(conn, niche.name)
     conn.execute(
         "UPDATE runs SET niche = ?, auth = ?, channel_id = ?, channel_title = ? WHERE id = ?",
         (niche.name, auth, channel_id, channel_title, run_id),
     )
     conn.commit()
-    reads_n = 0
-    if auth == "ok" and token:
-        reads_n = read_stats(conn, token, niche.name)
-        update_stuck_and_pause(conn, niche.name)
-    ensure_niche_effects(conn, niche.name)
-    review_note = ""
-    if needs_effect_review(conn, niche.name):
-        review_note = review_effects(conn, niche.name)
-        print(f"effect review: {review_note}")
-    if needs_hook_review(conn, niche.name):
-        hook_review = review_hooks(conn, niche.name)
-        print(f"hook review: {hook_review}")
-        review_note = f"{review_note} | {hook_review}" if review_note else hook_review
-    layout, reason = choose_layout(conn, niche.name)
-    term = next_term(conn, niche.name, terms_doc["terms"])
-    cur_decision = conn.execute(
-        "INSERT INTO decisions (decided_at, niche, layout, term, reason, effect) VALUES (?, ?, ?, ?, ?, ?)",
-        (utc_now(), niche.name, layout, term, reason, None),
-    )
-    decision_id = int(cur_decision.lastrowid)
-    conn.commit()
-    source_id = scout_source(conn, niche, terms_doc)
-    if not source_id:
-        summary = (
-            f"{niche.name}: no source available this run "
-            f"(auth={auth}; channel={channel_title or 'unknown'})."
-        )
-        conn.execute(
-            "UPDATE runs SET finished_at = ?, summary = ? WHERE id = ?",
-            (utc_now(), summary, run_id),
-        )
-        conn.commit()
-        write_status(conn, summary)
-        print(summary)
-        return 0
-    short_id, effect, effect_reason = cut_one(
-        conn, niche, source_id, layout, terms_doc["on_lane"]
-    )
-    combined = f"{reason} | effect {effect}: {effect_reason}"
-    if review_note:
-        combined = f"{combined} | review: {review_note}"
-    conn.execute(
-        "UPDATE decisions SET effect = ?, reason = ? WHERE id = ?",
-        (effect, combined, decision_id),
-    )
-    conn.commit()
-    posted = False
-    if short_id:
-        row = conn.execute("SELECT status FROM shorts WHERE id = ?", (short_id,)).fetchone()
-        if row and row["status"] == "rendered" and not pause_active(conn, niche.name):
-            posted = post_short(conn, short_id, auth, channel_id, channel_title)
-        elif row and row["status"] == "awaiting_approval":
-            print(f"short {short_id} awaiting approval")
-    best = conn.execute(
-        """
-        SELECT r.views, r.likes, s.layout, s.effect FROM posts p
-        JOIN shorts s ON s.id = p.short_id
-        JOIN sources src ON src.id = s.source_id
-        JOIN reads r ON r.post_id = p.id
-        WHERE src.niche = ? AND r.views IS NOT NULL
-        ORDER BY r.views DESC LIMIT 1
-        """,
-        (niche.name,),
-    ).fetchone()
-    best_bits = (
-        f"best views={best['views']} likes={best['likes']} "
-        f"layout={best['layout']} effect={best['effect'] or 'none'}"
-        if best
-        else "no stats yet"
-    )
-    hook_key = ""
-    if short_id:
-        hook_row = conn.execute("SELECT hook FROM shorts WHERE id = ?", (short_id,)).fetchone()
-        hook_key = (hook_row["hook"] if hook_row else "") or ""
+    settings = ensure_settings(conn, niche.name)
+    short_id, note = fill_one(conn, niche)
+    ready = ready_count(conn, niche.name)
     summary = (
-        f"{niche.name}: channel={channel_title or 'unknown'}; layout={layout}; "
-        f"effect={effect}; hook={hook_key or '—'}; short={short_id}; posted={posted}; reads={reads_n}; "
-        f"auth={auth}; {best_bits}"
+        f"{note}; ready={ready}/{settings['ready_min']}; "
+        f"channel={channel_title or 'unknown'}; auth={auth}; posted=False"
     )
     conn.execute(
         "UPDATE runs SET finished_at = ?, summary = ? WHERE id = ?",
@@ -1920,7 +2904,390 @@ def cmd_run(args: argparse.Namespace) -> int:
             (DATA / "awaiting-short.txt").write_text(f"{short_id}\n{row['path']}\n", encoding="utf-8")
         elif (DATA / "awaiting-short.txt").is_file():
             (DATA / "awaiting-short.txt").unlink()
+    return 0 if short_id else 1
+
+
+def place_short(
+    conn: sqlite3.Connection,
+    niche: Path,
+    short_id: int,
+    required: list[str],
+    client: share.Nango | None,
+    local: dict[str, Any],
+) -> list[str]:
+    row = conn.execute("SELECT * FROM shorts WHERE id = ?", (short_id,)).fetchone()
+    if not row or not row["path"]:
+        print(f"missing file for short {short_id}")
+        return []
+    path = ROOT / row["path"]
+    if not path.is_file():
+        print(f"missing file for short {short_id}: {path}")
+        return []
+    done: list[str] = []
+    for name in required:
+        if conn.execute(
+            "SELECT id FROM posts WHERE short_id = ? AND platform = ?",
+            (short_id, name),
+        ).fetchone():
+            clear_post_error(conn, short_id, name)
+            continue
+        try:
+            if client is None:
+                print(f"skip {name}: no Nango client")
+                record_post_error(conn, short_id, name, "no Nango client")
+                continue
+            cfg = local.get(name) if isinstance(local.get(name), dict) else None
+            if not isinstance(cfg, dict):
+                continue
+            title, description, tags = caption_for(conn, short_id, name)
+            yt = conn.execute(
+                "SELECT url FROM posts WHERE short_id = ? AND platform = 'youtube'",
+                (short_id,),
+            ).fetchone()
+            public = str(yt["url"] or "") if yt else ""
+            if name == "youtube":
+                result = share.publish_youtube(client, cfg, path, title, description, tags, "public")
+            elif name == "tiktok":
+                caption = f"{title}\n\n{description}".strip() if description else title
+                result = share.publish_tiktok(client, cfg, path, caption[:2200])
+            elif name == "linkedin":
+                result = share.publish_linkedin(client, cfg, path, title, description)
+            elif name == "pinterest":
+                result = share.publish_pinterest(client, cfg, public, title, description, path)
+            elif name == "reddit":
+                result = share.publish_reddit(client, cfg, path, title)
+            elif not public:
+                print(f"skip {name}: waiting for a YouTube url")
+                continue
+            elif name == "instagram":
+                caption = f"{title}\n\n{description}".strip() if description else title
+                result = share.publish_instagram(client, cfg, public, caption[:2200])
+            elif name == "facebook":
+                result = share.publish_facebook(client, cfg, public, title, description)
+            elif name == "x":
+                result = share.publish_x(client, cfg, public, title)
+            else:
+                continue
+        except (Exception, SystemExit) as exc:
+            print(f"{name} failed for short {short_id}: {exc}")
+            record_post_error(conn, short_id, name, str(exc))
+            continue
+        pid = None
+        url = None
+        if isinstance(result, dict):
+            init = result.get("init") if isinstance(result.get("init"), dict) else result
+            data = init.get("data") if isinstance(init.get("data"), dict) else init
+            raw_id = data.get("publish_id") or data.get("id") if isinstance(data, dict) else None
+            if raw_id is None:
+                raw_id = result.get("id")
+            if raw_id:
+                pid = str(raw_id)
+            raw_url = result.get("url") or (data.get("url") if isinstance(data, dict) else None)
+            if raw_url:
+                url = str(raw_url)
+        url = link_for(name, pid, url, result) or url
+        conn.execute(
+            """
+            INSERT INTO posts (short_id, platform, platform_id, url, caption, posted_at, channel_id, channel_title)
+            VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)
+            """,
+            (short_id, name, pid, url, title, utc_now()),
+        )
+        conn.execute("UPDATE shorts SET status = 'posted' WHERE id = ?", (short_id,))
+        conn.commit()
+        clear_post_error(conn, short_id, name)
+        print(f"posted short {short_id} -> {name} {url or pid or 'ok'}")
+        done.append(name)
+    return done
+
+
+def destination_order(conn: sqlite3.Connection, niche: str) -> list[str]:
+    seed_destinations(conn, niche)
+    return [
+        row["platform"]
+        for row in conn.execute(
+            "SELECT platform FROM destinations WHERE niche = ? ORDER BY position, platform",
+            (niche,),
+        )
+    ]
+
+
+def publishable_destinations(
+    conn: sqlite3.Connection,
+    niche: Path,
+) -> tuple[list[str], share.Nango | None, dict[str, Any], list[str]]:
+    load_project_env(niche)
+    ordered = destination_order(conn, niche.name)
+    notes: list[str] = []
+    unwired = [name for name in ordered if name not in share.PLATFORMS and name != "youtube"]
+    if unwired:
+        notes.append(f"listed, no publisher yet: {', '.join(unwired)}")
+    local = share.load_connections(niche)
+    client: share.Nango | None = None
+    required: list[str] = []
+    for platform in ordered:
+        if platform not in share.PLATFORMS:
+            continue
+        cfg = local.get(platform) if isinstance(local.get(platform), dict) else {}
+        if not str(cfg.get("connection_id") or "").strip():
+            notes.append(f"{platform} listed; needs connection_id")
+            continue
+        if platform == "instagram" and not str(cfg.get("ig_user_id") or "").strip():
+            notes.append("instagram listed; needs ig_user_id")
+            continue
+        if platform == "facebook" and not str(cfg.get("page_id") or "").strip():
+            notes.append("facebook listed; needs page_id")
+            continue
+        if platform == "reddit" and not str(cfg.get("subreddit") or "").strip():
+            notes.append("reddit listed; needs subreddit")
+            continue
+        if client is None:
+            try:
+                client = share.nango_client()
+            except SystemExit as exc:
+                notes.append(str(exc))
+                break
+        try:
+            client.request(
+                "GET",
+                f"/connections/{cfg['connection_id']}",
+                params={"provider_config_key": cfg.get("integration_id") or ""},
+            )
+        except (Exception, SystemExit) as exc:
+            notes.append(f"{platform} connection not usable: {exc}")
+            continue
+        if platform == "pinterest" and not str(cfg.get("board_id") or "").strip():
+            try:
+                payload = client.proxy(
+                    "GET",
+                    str(cfg.get("integration_id") or ""),
+                    str(cfg["connection_id"]),
+                    "/v5/boards",
+                )[2]
+            except (Exception, SystemExit) as exc:
+                notes.append(f"pinterest board lookup failed: {exc}")
+                continue
+            items = payload.get("items") if isinstance(payload, dict) else None
+            if not items or not items[0].get("id"):
+                notes.append("pinterest connection has no boards")
+                continue
+            cfg["board_id"] = str(items[0]["id"])
+            saved = dict(local.get("pinterest") or {})
+            saved.update(cfg)
+            local["pinterest"] = saved
+            share.save_connections(local)
+            notes.append(f"saved pinterest board {items[0].get('name') or cfg['board_id']}")
+        required.append(platform)
+    return required, client, local, notes
+
+
+def fill_one(
+    conn: sqlite3.Connection,
+    niche: Path,
+    source_id: int | None = None,
+) -> tuple[int | None, str]:
+    """Cut one short into the ready buffer. Does not upload."""
+    upsert_project(conn, niche)
+    promote_awaiting(conn, niche.name)
+    terms_doc = parse_terms(niche / "search-terms.md")
+    ensure_niche_effects(conn, niche.name)
+    ensure_niche_hooks(conn, niche.name)
+    if needs_effect_review(conn, niche.name):
+        print(f"effect review: {review_effects(conn, niche.name)}")
+    if needs_hook_review(conn, niche.name):
+        print(f"hook review: {review_hooks(conn, niche.name)}")
+    layout, reason = choose_layout(conn, niche.name)
+    term = next_term(conn, niche.name, terms_doc["terms"])
+    conn.execute(
+        "INSERT INTO decisions (decided_at, niche, layout, term, reason, effect) VALUES (?, ?, ?, ?, ?, ?)",
+        (utc_now(), niche.name, layout, term, reason, None),
+    )
+    conn.commit()
+    source_id = scout_source(conn, niche, terms_doc, source_id)
+    if not source_id:
+        return None, f"{niche.name}: no source available"
+    short_id, effect, effect_reason = cut_one(
+        conn, niche, source_id, layout, terms_doc["on_lane"]
+    )
+    conn.execute(
+        "UPDATE decisions SET effect = ?, reason = ? WHERE id = (SELECT MAX(id) FROM decisions WHERE niche = ?)",
+        (effect, f"{reason} | effect {effect}: {effect_reason}", niche.name),
+    )
+    conn.commit()
+    if not short_id:
+        return None, f"{niche.name}: cut failed ({effect_reason})"
+    return short_id, f"{niche.name}: filled short {short_id} layout={layout} effect={effect}"
+
+
+def place_niche(conn: sqlite3.Connection, niche: Path, *, fill_if_low: bool = True) -> str:
+    settings = ensure_settings(conn, niche.name)
+    posts_per_day = int(settings["posts_per_day"])
+    gap = timedelta(hours=float(settings["gap_hours"]))
+    ready_min = int(settings["ready_min"])
+    required, client, local, notes = publishable_destinations(conn, niche)
+    for note in notes:
+        print(note)
+    open_id = None
+    for row in conn.execute(
+        """
+        SELECT s.id AS short_id FROM posts p
+        JOIN shorts s ON s.id = p.short_id
+        JOIN sources src ON src.id = s.source_id
+        WHERE src.niche = ? AND s.status != 'removed'
+        GROUP BY s.id
+        ORDER BY MIN(p.posted_at), s.id
+        """,
+        (niche.name,),
+    ):
+        have = {
+            item["platform"]
+            for item in conn.execute("SELECT platform FROM posts WHERE short_id = ?", (row["short_id"],))
+        }
+        if any(name not in have for name in required):
+            open_id = int(row["short_id"])
+            break
+    placed: list[str] = []
+    summary = ""
+    if open_id:
+        placed = place_short(conn, niche, open_id, required, client, local)
+        have = {
+            item["platform"]
+            for item in conn.execute("SELECT platform FROM posts WHERE short_id = ?", (open_id,))
+        }
+        missing = [name for name in required if name not in have]
+        if missing:
+            summary = (
+                f"{niche.name}: short {open_id} still needs {', '.join(missing)}; "
+                f"placed {', '.join(placed) or 'nothing'}"
+            )
+    if not summary:
+        now = datetime.now(timezone.utc)
+        tz = ZoneInfo("America/Chicago")
+        day = datetime.now(tz).date()
+        today_n = 0
+        last = None
+        for row in conn.execute(
+            """
+            SELECT MIN(p.posted_at) AS first_at FROM posts p
+            JOIN shorts s ON s.id = p.short_id
+            JOIN sources src ON src.id = s.source_id
+            WHERE src.niche = ?
+            GROUP BY s.id
+            """,
+            (niche.name,),
+        ):
+            first = parse_time(row["first_at"])
+            if not first:
+                continue
+            if last is None or first > last:
+                last = first
+            if first.astimezone(tz).date() == day:
+                today_n += 1
+        if today_n >= posts_per_day:
+            summary = f"{niche.name}: {today_n} posts today; waiting for tomorrow"
+        elif last and now - last < gap:
+            summary = (
+                f"{niche.name}: last post {last.isoformat()}; waiting until {settings['gap_hours']}h "
+                f"({today_n}/{posts_per_day} today)"
+            )
+        elif pause_active(conn, niche.name):
+            summary = f"{niche.name}: YouTube pause active; not starting a new short"
+        else:
+            nxt = conn.execute(
+                """
+                SELECT s.id FROM shorts s
+                JOIN sources src ON src.id = s.source_id
+                WHERE src.niche = ? AND s.status = 'rendered'
+                  AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.short_id = s.id)
+                ORDER BY CASE WHEN s.queue_pos IS NULL THEN 1 ELSE 0 END, s.queue_pos, s.id
+                LIMIT 1
+                """,
+                (niche.name,),
+            ).fetchone()
+            if not nxt:
+                waiting = conn.execute(
+                    """
+                    SELECT COUNT(*) FROM shorts s
+                    JOIN sources src ON src.id = s.source_id
+                    WHERE src.niche = ? AND s.status = 'awaiting_approval'
+                    """,
+                    (niche.name,),
+                ).fetchone()[0]
+                summary = (
+                    f"{niche.name}: cadence open ({today_n}/{posts_per_day}); "
+                    f"no rendered short waiting; awaiting_approval={waiting}"
+                )
+            else:
+                placed = place_short(conn, niche, int(nxt["id"]), required, client, local)
+                have = {
+                    item["platform"]
+                    for item in conn.execute(
+                        "SELECT platform FROM posts WHERE short_id = ?", (int(nxt["id"]),)
+                    )
+                }
+                missing = [name for name in required if name not in have]
+                summary = (
+                    f"{niche.name}: short {int(nxt['id'])} placed {', '.join(placed) or 'nothing'}"
+                    + (f"; still needs {', '.join(missing)}" if missing else "")
+                    + f"; today {today_n + (1 if placed else 0)}/{posts_per_day}"
+                )
+    if fill_if_low and ready_count(conn, niche.name) < ready_min:
+        if RENDER["gate"].acquire(blocking=False):
+            try:
+                short_id, fill_note = fill_one(conn, niche)
+            finally:
+                RENDER["gate"].release()
+        else:
+            short_id, fill_note = None, "render already running"
+        summary = f"{summary}; {fill_note}" + (f" ready={ready_count(conn, niche.name)}/{ready_min}" if short_id else "")
+    if placed and "placed" not in summary:
+        summary += f"; placed {', '.join(placed)}"
+    return summary
+
+
+def cmd_place(args: argparse.Namespace) -> int:
+    """Post on cadence for one niche or every niche, then top up the buffer by one."""
+    lock_path = ROOT / "nango" / "place.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock = lock_path.open("a")
+    try:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("place already running")
+        return 0
+    conn = connect()
+    forced = getattr(args, "project", None)
+    niches = [resolve_niche(forced)] if forced else niche_dirs()
+    niches = [path for path in niches if path]
+    if not niches:
+        print('No niche folder. Pass --project "Aquarius Academy" or Gudasol.', file=sys.stderr)
+        return 1
+    notes = [place_niche(conn, niche) for niche in niches]
+    summary = " | ".join(notes)
+    write_status(conn, summary)
+    print(summary)
     return 0
+
+
+def cmd_skool_place(_: argparse.Namespace) -> int:
+    """Post one ready Skool lesson speech for the Chicago day, or retry failed hosts."""
+    lock_path = ROOT / "nango" / "skool-place.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock = lock_path.open("a")
+    try:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("skool place already running")
+        return 0
+    note = skool_promo.place_day(connect())
+    print(note)
+    return 0
+
+
+def cmd_skool_generate(args: argparse.Namespace) -> int:
+    result = skool_promo.generate_empty(connect(), int(getattr(args, "piece_id", 0) or 0))
+    print(json.dumps(result, indent=2))
+    return 0 if result.get("ok") else 1
 
 
 def cmd_hooks(args: argparse.Namespace) -> int:
@@ -1973,33 +3340,383 @@ def cmd_hooks(args: argparse.Namespace) -> int:
     return 0 if saved or notes else 1
 
 
+def _json_body(handler: BaseHTTPRequestHandler) -> dict[str, Any]:
+    length = int(handler.headers.get("Content-Length") or 0)
+    if length <= 0:
+        return {}
+    raw = handler.rfile.read(length)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _send_json(handler: BaseHTTPRequestHandler, code: int, payload: dict[str, Any]) -> None:
+    body = json.dumps(payload).encode("utf-8")
+    handler.send_response(code)
+    handler.send_header("Content-Type", "application/json")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.send_header("Access-Control-Allow-Origin", "*")
+    handler.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+    handler.send_header("Access-Control-Allow-Headers", "Content-Type")
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+def api_handle(method: str, path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    conn = connect()
+    if method == "GET" and path in ("/api/status", "/api/status/"):
+        return 200, status_payload(conn)
+    if method == "GET" and path in ("/api/render", "/api/render/"):
+        return 200, {
+            "ok": True,
+            "on": bool(RENDER["on"]),
+            "label": str(RENDER["label"] or ""),
+            "pct": int(RENDER["pct"] or 0),
+            "title": str(RENDER["title"] or ""),
+        }
+    if method == "POST" and path in ("/api/fill", "/api/fill/"):
+        ns = argparse.Namespace(
+            project=body.get("project"),
+            all=bool(body.get("all")),
+            count=body.get("count"),
+            source_id=body.get("source_id"),
+        )
+        code = cmd_fill(ns)
+        note = getattr(ns, "note", "")
+        http = 200 if code == 0 else 409 if note == "A render is already running" else 400
+        return http, {
+            "ok": code == 0,
+            "error": None if code == 0 else (note or "fill failed"),
+            "note": note,
+            "status": status_payload(connect()),
+        }
+    if method == "POST" and path in ("/api/place", "/api/place/"):
+        ns = argparse.Namespace(project=body.get("project") or None)
+        code = cmd_place(ns)
+        return (200 if code == 0 else 400), {"ok": code == 0, "status": status_payload(connect())}
+    if method == "POST" and path in ("/api/post", "/api/post/"):
+        ns = argparse.Namespace(short_id=body.get("short_id"), platform=body.get("platform") or "")
+        code = cmd_post(ns)
+        return (200 if code == 0 else 400), {
+            "ok": code == 0,
+            "error": None if code == 0 else getattr(ns, "note", "post failed"),
+            "status": status_payload(connect()),
+        }
+    if method == "POST" and path in ("/api/approve", "/api/approve/"):
+        ns = argparse.Namespace(short_id=body.get("short_id"))
+        code = cmd_approve(ns)
+        return (200 if code == 0 else 400), {"ok": code == 0, "status": status_payload(connect())}
+    if method == "POST" and path in ("/api/queue/add", "/api/queue/add/"):
+        items = body.get("items")
+        if not items:
+            items = [{"url": body.get("url"), "max": body.get("max", 3)}]
+        ns = argparse.Namespace(
+            project=body.get("project"),
+            url=body.get("url"),
+            max=body.get("max", 3),
+            items=items,
+        )
+        code = cmd_queue_add(ns)
+        note = getattr(ns, "note", "")
+        return (200 if code == 0 else 400), {
+            "ok": code == 0,
+            "error": None if code == 0 else (note or "queue add failed"),
+            "note": note,
+            "status": status_payload(connect()),
+        }
+    if method == "POST" and path in ("/api/queue/order", "/api/queue/order/"):
+        ids = body.get("ids")
+        if not isinstance(ids, list) or not ids:
+            return 400, {"ok": False, "error": "need ids"}
+        niche = resolve_niche(body.get("project")) if body.get("project") else None
+        if body.get("project") and not niche:
+            return 400, {"ok": False, "error": "unknown project"}
+        for pos, raw_id in enumerate(ids):
+            try:
+                short_id = int(raw_id)
+            except (TypeError, ValueError):
+                return 400, {"ok": False, "error": "bad short id"}
+            row = conn.execute(
+                """
+                SELECT src.niche FROM shorts s
+                JOIN sources src ON src.id = s.source_id
+                WHERE s.id = ?
+                """,
+                (short_id,),
+            ).fetchone()
+            if not row:
+                return 400, {"ok": False, "error": f"unknown short {short_id}"}
+            if niche and row["niche"] != niche.name:
+                return 400, {"ok": False, "error": "wrong niche"}
+            conn.execute("UPDATE shorts SET queue_pos = ? WHERE id = ?", (pos, short_id))
+        conn.commit()
+        return 200, {"ok": True, "status": status_payload(conn)}
+    if method == "POST" and path in ("/api/sources/order", "/api/sources/order/"):
+        ids = body.get("ids")
+        if not isinstance(ids, list) or not ids:
+            return 400, {"ok": False, "error": "need ids"}
+        niche = resolve_niche(body.get("project")) if body.get("project") else None
+        if body.get("project") and not niche:
+            return 400, {"ok": False, "error": "unknown project"}
+        for pos, raw_id in enumerate(ids):
+            try:
+                source_id = int(raw_id)
+            except (TypeError, ValueError):
+                return 400, {"ok": False, "error": "bad source id"}
+            row = conn.execute("SELECT niche FROM sources WHERE id = ?", (source_id,)).fetchone()
+            if not row:
+                return 400, {"ok": False, "error": f"unknown source {source_id}"}
+            if niche and row["niche"] != niche.name:
+                return 400, {"ok": False, "error": "wrong niche"}
+            conn.execute("UPDATE sources SET source_pos = ? WHERE id = ?", (pos, source_id))
+        conn.commit()
+        return 200, {"ok": True, "status": status_payload(conn)}
+    if method == "POST" and path in ("/api/copy", "/api/copy/"):
+        try:
+            short_id = int(body.get("short_id") or 0)
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "bad short id"}
+        row = conn.execute(
+            """
+            SELECT s.id, src.niche FROM shorts s
+            JOIN sources src ON src.id = s.source_id
+            WHERE s.id = ?
+            """,
+            (short_id,),
+        ).fetchone()
+        if not row:
+            return 400, {"ok": False, "error": "unknown short"}
+        title = str(body.get("post_title") or "").strip()
+        if not title:
+            return 400, {"ok": False, "error": "title is required"}
+        want = post_copy.title_key(title)
+        for other in taken_titles(conn, row["niche"], short_id):
+            if post_copy.title_key(other) == want:
+                return 400, {"ok": False, "error": "that title is already used"}
+        description = str(body.get("post_description") or "").strip()
+        raw_tags = body.get("post_tags")
+        if isinstance(raw_tags, str):
+            tags = [part.strip() for part in raw_tags.split(",") if part.strip()]
+        elif isinstance(raw_tags, list):
+            tags = [str(part).strip() for part in raw_tags if str(part).strip()]
+        else:
+            tags = []
+        conn.execute(
+            "UPDATE shorts SET post_title = ?, post_description = ?, post_tags = ? WHERE id = ?",
+            (title, description, json.dumps(tags), short_id),
+        )
+        conn.commit()
+        return 200, {"ok": True, "status": status_payload(conn)}
+    if method == "POST" and path in ("/api/queue/remove", "/api/queue/remove/"):
+        ns = argparse.Namespace(short_id=body.get("short_id"))
+        code = cmd_queue_remove(ns)
+        return (200 if code == 0 else 400), {"ok": code == 0, "status": status_payload(connect())}
+    if method == "POST" and path in ("/api/review", "/api/review/"):
+        ns = argparse.Namespace(project=body.get("project") or None)
+        code = cmd_review(ns)
+        return (200 if code == 0 else 400), {"ok": code == 0, "status": status_payload(connect())}
+    if method == "POST" and path in ("/api/hooks", "/api/hooks/"):
+        ns = argparse.Namespace(n=int(body.get("n") or 8))
+        code = cmd_hooks(ns)
+        return (200 if code == 0 else 400), {"ok": code == 0, "status": status_payload(connect())}
+    if method == "POST" and path in ("/api/settings", "/api/settings/"):
+        niche = resolve_niche(body.get("project"))
+        if not niche:
+            return 400, {"ok": False, "error": "unknown project"}
+        settings = set_settings(
+            conn,
+            niche.name,
+            ready_min=body.get("ready_min"),
+            posts_per_day=body.get("posts_per_day"),
+            gap_hours=body.get("gap_hours"),
+        )
+        if isinstance(body.get("destinations"), list):
+            set_destinations(conn, niche.name, [str(x) for x in body["destinations"]])
+        return 200, {"ok": True, "settings": settings, "status": status_payload(connect())}
+    if method == "GET" and path in ("/api/skool", "/api/skool/"):
+        return 200, skool_promo.payload(conn)
+    if method == "POST" and path in ("/api/skool/generate", "/api/skool/generate/"):
+        try:
+            piece_id = int(body.get("piece_id") or 0)
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "bad piece id"}
+        result = skool_promo.generate_empty(conn, piece_id)
+        return 200, {**result, "skool": skool_promo.payload(connect())}
+    if method == "POST" and path in ("/api/skool/save", "/api/skool/save/"):
+        try:
+            piece_id = int(body.get("piece_id") or 0)
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "bad piece id"}
+        title = str(body.get("title") or "").strip()
+        speech = str(body.get("body") or "").strip()
+        if not piece_id or not title or not speech:
+            return 400, {"ok": False, "error": "title and body required"}
+        skool_promo.save_piece(conn, piece_id, title, speech)
+        return 200, {"ok": True, "skool": skool_promo.payload(connect())}
+    if method == "POST" and path in ("/api/skool/ready", "/api/skool/ready/"):
+        try:
+            piece_id = int(body.get("piece_id") or 0)
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "bad piece id"}
+        note = skool_promo.mark_ready(conn, piece_id)
+        if note:
+            return 400, {"ok": False, "error": note, "skool": skool_promo.payload(connect())}
+        return 200, {"ok": True, "skool": skool_promo.payload(connect())}
+    if method == "POST" and path in ("/api/skool/place", "/api/skool/place/"):
+        try:
+            piece_id = int(body.get("piece_id") or 0)
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "bad piece id"}
+        platform = str(body.get("platform") or "").strip()
+        if piece_id:
+            note = skool_promo.place_piece(conn, piece_id, platform)
+        else:
+            note = skool_promo.place_day(conn)
+        return 200, {"ok": True, "note": note, "skool": skool_promo.payload(connect())}
+    return 404, {"ok": False, "error": "not found"}
+
+
+class DeskHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt: str, *args: Any) -> None:
+        sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        _send_json(self, 200, {"ok": True})
+
+    def do_GET(self) -> None:  # noqa: N802
+        path = self.path.split("?", 1)[0]
+        media = re.fullmatch(r"/api/media/(\d+)", path)
+        if media:
+            self._serve_media(int(media.group(1)))
+            return
+        code, payload = api_handle("GET", path, {})
+        _send_json(self, code, payload)
+
+    def _serve_media(self, short_id: int) -> None:
+        conn = connect()
+        row = conn.execute("SELECT path FROM shorts WHERE id = ?", (short_id,)).fetchone()
+        if not row or not row["path"]:
+            _send_json(self, 404, {"ok": False, "error": "missing short"})
+            return
+        path = (ROOT / row["path"]).resolve()
+        if not str(path).startswith(str(ROOT.resolve())) or not path.is_file():
+            _send_json(self, 404, {"ok": False, "error": "missing file"})
+            return
+        size = path.stat().st_size
+        start, end = 0, size - 1
+        status = 200
+        range_header = self.headers.get("Range")
+        if range_header and range_header.startswith("bytes="):
+            spec = range_header.split("=", 1)[1].split(",", 1)[0]
+            left, _, right = spec.partition("-")
+            if left.strip():
+                start = max(0, int(left))
+            if right.strip():
+                end = min(size - 1, int(right))
+            if start > end or start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+            status = 206
+        length = end - start + 1
+        self.send_response(status)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Cache-Control", "private, max-age=3600")
+        self.end_headers()
+        with path.open("rb") as handle:
+            handle.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = handle.read(min(1024 * 256, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
+
+    def do_POST(self) -> None:  # noqa: N802
+        body = _json_body(self)
+        code, payload = api_handle("POST", self.path.split("?", 1)[0], body)
+        _send_json(self, code, payload)
+
+
+def cmd_serve(_: argparse.Namespace) -> int:
+    server = ThreadingHTTPServer((SERVE_HOST, SERVE_PORT), DeskHandler)
+    print(f"CEO desk API on http://{SERVE_HOST}:{SERVE_PORT}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("stopped")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
-    run = sub.add_parser("run", help="One scout/cut/post cycle")
+    run = sub.add_parser("run", help="Cut one short into the ready buffer (no upload)")
     run.add_argument(
         "--project",
         help='Niche folder name, e.g. "Aquarius Academy" or Gudasol',
     )
+    fill = sub.add_parser("fill", help="Cut into the ready buffer until ready_min")
+    fill.add_argument("--project", help='Niche folder name, e.g. "Aquarius Academy" or Gudasol')
+    fill.add_argument("--all", action="store_true", help="Keep cutting until the buffer is full")
     sub.add_parser("status", help="Print data/ceo-status.md")
     review = sub.add_parser("review", help="Weekly effect prune/promote for a niche")
     review.add_argument(
         "--project",
         help='Niche folder name, e.g. "Aquarius Academy" or Gudasol (default: all)',
     )
-    approve = sub.add_parser("approve", help="Approve and post a short id")
+    approve = sub.add_parser("approve", help="Mark a short rendered (ready to place)")
     approve.add_argument("short_id")
+    post = sub.add_parser("post", help="Upload one short to every publishable destination now")
+    post.add_argument("short_id")
+    post.add_argument("--platform", default="", help="Retry one destination, e.g. youtube")
+    qadd = sub.add_parser("queue-add", help="Add a YouTube URL as a source for fill")
+    qadd.add_argument("--project", required=True)
+    qadd.add_argument("--url", required=True)
+    qadd.add_argument("--max", type=int, default=3, help="Shorts to cut from this video (default 3)")
+    qrm = sub.add_parser("queue-remove", help="Remove a short from the ready queue")
+    qrm.add_argument("short_id")
     fetch = sub.add_parser("hooks", help="Download a fresh batch of viral hook clips")
     fetch.add_argument("--n", type=int, default=8, help="How many new clips to bring in")
+    place = sub.add_parser("place", help="Post on cadence for one or every niche, then fill one if low")
+    place.add_argument("--project", default=None, help="Niche folder; omit for every niche")
+    sub.add_parser("skool-place", help="Post one ready Skool lesson speech for the Chicago day")
+    skool_gen = sub.add_parser("skool-generate", help="Draft empty Skool lesson speeches without posting")
+    skool_gen.add_argument("--piece-id", type=int, default=0, help="One piece id; omit for every empty row")
+    sub.add_parser("serve", help="Local JSON API for the CEO desk (127.0.0.1:8765)")
     args = parser.parse_args()
     if args.cmd == "run":
         return cmd_run(args)
+    if args.cmd == "fill":
+        return cmd_fill(args)
     if args.cmd == "status":
         return cmd_status(args)
     if args.cmd == "review":
         return cmd_review(args)
     if args.cmd == "hooks":
         return cmd_hooks(args)
+    if args.cmd == "place":
+        return cmd_place(args)
+    if args.cmd == "skool-place":
+        return cmd_skool_place(args)
+    if args.cmd == "skool-generate":
+        return cmd_skool_generate(args)
+    if args.cmd == "post":
+        return cmd_post(args)
+    if args.cmd == "queue-add":
+        return cmd_queue_add(args)
+    if args.cmd == "queue-remove":
+        return cmd_queue_remove(args)
+    if args.cmd == "serve":
+        return cmd_serve(args)
     return cmd_approve(args)
 
 

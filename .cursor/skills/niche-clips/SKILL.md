@@ -9,17 +9,32 @@ description: >-
 
 # Niche clips
 
-One command runs the loop locally and in GitHub Actions:
+Commands:
 
 ```bash
 python3 tools/ceo.py run
 python3 tools/ceo.py run --project "Aquarius Academy"
-python3 tools/ceo.py run --project Gudasol
+python3 tools/ceo.py fill --project Gudasol --all
 python3 tools/ceo.py status
 python3 tools/ceo.py review
 python3 tools/ceo.py review --project Gudasol
 python3 tools/ceo.py approve <short_id>
+python3 tools/ceo.py post <short_id>
+python3 tools/ceo.py post <short_id> --platform youtube
+python3 tools/ceo.py queue-add --project Gudasol --url "https://youtu.be/..." --max 3
+python3 tools/ceo.py queue-remove <short_id>
+python3 tools/ceo.py place
+python3 tools/ceo.py place --project "Aquarius Academy"
+python3 tools/ceo.py skool-generate
+python3 tools/ceo.py skool-place
+python3 tools/ceo.py serve
 ```
+
+Skool lesson speeches are separate from shorts. The desk `#skool` page lists published janitor courses, generates reviewable drafts (`tools/skool_promo.py` + `.cursor/skills/skool-articles/SKILL.md`), and posts one ready piece per Chicago day through `skool-place` after the shorts `place` in `tools/ceo-place.sh`.
+
+`run` / `fill` scout and cut into a ready buffer (`ready_min`, default 10). They do not upload. `fill --all` cuts until the buffer is full. The desk can render one, render a chosen count, or render one source out of order. `approve` only marks a short `rendered`. `place` is the poster (LaunchAgent every 30 minutes, or manual). If an open short is missing a destination that can publish, it retries those destinations and does not start another short. Otherwise it posts the next `rendered` short (top of `queue_pos`) when Chicago time is at least `gap_hours` after the last short’s first post and fewer than `posts_per_day` shorts have started today. When a niche is under `ready_min`, `place` cuts one more short after the post attempt. `post <id>` uploads that short immediately, ignoring the clock. `post <id> --platform <name>` retries one destination. On the desk, Past opens a posted short into the same card, and an orange platform chip retries only that platform. One short counts as one post no matter how many apps it reaches. A row is written to `posts` only after that app accepts it. Last publish errors live in `post_errors` (no tokens). The destination list for a niche lives in `destinations` (seeded for every niche, including Gudasol). Snapchat and Threads stay on the list until a publisher exists. Reddit posts into the subreddit named in that niche's connections.json. YouTube uses the YouTube connection in `<niche>/connections.json` through Nango. Each niche’s `.env` `NANGO_API_KEY` wins over the repo-root key. `<niche>/connections.json` wins over `nango/connections.json`. The desk is `ceo-desk/` (Vite) talking to `python3 tools/ceo.py serve` on `127.0.0.1:8765`. A playlist URL (`list=`) expands to every video and is stored in source order (`source_pos`); the file downloads when that video is rendered. A queued source is cut until it reaches `shorts_max` (default 3, from `queue-add --max` or a number after that URL on the desk), then the next source in `source_pos`. The 🎬 row is the one Render one will cut. Each new short is pinned to `queue_pos` 0 so it is the next one posted. `place` posts in `queue_pos` order. `GET /api/render` is the live render percent while a fill is running.
+
+Titles and descriptions are written before a short is posted (`shorts.post_title`, `post_description`, `post_tags`). The writer is `tools/post_copy.py`: Gemini through the local `agy` CLI, using the short-titles skill, plus tags picked from `data/tag-bank.txt` (a standing core set, then the rest of the bank that fits YouTube’s 500-character cap). A title that matches another queued or already posted title in that niche, ignoring case, is rejected and written again. The desk save does the same check. Follow `.cursor/skills/short-titles/SKILL.md` when a title is written by hand. Aquarius Academy descriptions name only the densities the clip talks about, then a call to action and the academy link. Each platform gets its own ending from `.cursor/skills/platform-closers/SKILL.md`. YouTube is the only place that adds `Subscribe ⚕️` and the channel subscribe link.
 
 Do not invent a second pipeline. Call `tools/ceo.py`.
 
@@ -29,10 +44,9 @@ A niche is any repo folder with both `config.json` and `search-terms.md`.
 Current projects: `Aquarius Academy/` and `Gudasol/`. Music videos stay on
 the music-videos skill.
 
-Each niche has its own YouTube channel credentials in `<niche>/.env`
-(gitignored). Copy `<niche>/.env.example`. The niche file wins over the
-repo-root `.env` for every `YOUTUBE_*` key. Do not reuse one channel’s
-refresh token for another project.
+Each niche posts YouTube through the `youtube` connection in
+`<niche>/connections.json`. Title prefix and tags still come from
+`<niche>/.env`. Do not reuse one channel’s Nango connection for another project.
 
 Before any search, read that niche’s `search-terms.md`. That file is the only
 term list. Expand or retire terms only by the rules written there, and write
@@ -84,13 +98,27 @@ Neue, big, and stacked close enough to read as one caption. They ease in
   with a question, those words are used.
 - `viral` — a muted clip at full frame for two seconds, with the same big
   `THIS IS …` line. The line fades out from 1.5s over half a second. The
-  corner logo fades in at 1 second and stays. The class audio is the only
-  audio. If no clip can be fetched, the short uses `ask` instead.
+  corner logo fades in at 1 second and stays until the end card. The class
+  audio is the only audio. If no clip can be fetched, the short uses `ask`
+  instead.
 
 The callout look is one of six editor styles: `stroke`, `pill`, `invert`,
 `marker`, `neon`, `shadow`. `run` rotates the least-posted kind and style.
 `review` retires a style under 60% of the best style after 4 qualified
 reads, and never leaves fewer than 5 styles or 2 kinds.
+
+## End card
+
+Aquarius Academy shorts end on a 1.5 second card. The picture fades out
+over 0.5 seconds onto the same fractal and sacred art, centered full frame.
+Audio continues to the end of the file. The corner logo leaves with that
+fade. The centered logo stays, with `Aquarius.Academy` under it (white, thin
+black outline, shadow) and `School of Consciousness` plus a caduceus on the
+next line (yellow, dark purple outline, shadow). One freemium-skool line
+from the list in `tools/make_shorts.py` sits under that. With 0.8 seconds
+left, a smaller gold line rolls on and dissolves off over 0.5 seconds, left
+to right. The last 0.1 seconds keep only the centered logo and
+`Aquarius.Academy`.
 
 ```bash
 python3 tools/ceo.py hooks
@@ -112,7 +140,10 @@ is an editor page with no clip files.
 ## Guardrails
 
 - First three posts of a niche stay `awaiting_approval` until
-  `python3 tools/ceo.py approve <id>`.
+  `python3 tools/ceo.py approve <id>`. `place` does not approve them.
+  `approve` only moves the short onto the ready list; `post` or `place` uploads.
+- Cadence is per niche in `settings`: default 5 shorts a Chicago day, 2 hours
+  between shorts, ready buffer of 10.
 - Ask before paying, signing up, messaging anyone, or changing a profile.
 - Do not delete `sources/`. Clean render temps, and delete a hook clip
   after the short that used it is written.
