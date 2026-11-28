@@ -1,8 +1,8 @@
 # CEO status
 
-Updated: 2026-11-28T06:50:46+00:00
+Updated: 2026-11-28T19:40:58+00:00
 
-Aquarius Academy: no source available this run (auth=blocked; channel=unknown).
+Gudasol: no source available this run (auth=blocked; channel=unknown).
 
 ## Projects
 
@@ -18,7 +18,7 @@ Aquarius Academy: no source available this run (auth=blocked; channel=unknown).
 - Gudasol active: none, cool, fade-in, lift-contrast, warm
   medians: none=n=0, cool=n=0, fade-in=n=0, lift-contrast=n=0, warm=n=0
   next bench: black-white
-  last review: 2026-11-21T18:04:14+00:00 · keep none · no retire this week; none_samples=0; active=none,cool,fade-in,lift-contrast,warm
+  last review: 2026-11-28T19:40:56+00:00 · keep none · no retire this week; none_samples=0; active=none,cool,fade-in,lift-contrast,warm
 
 ## Hooks
 
@@ -48,11 +48,11 @@ None yet.
 
 ## Last decisions
 
+- 2026-11-28T19:40:56+00:00 · Gudasol · full · rotate to full until each arm has 4 posts with a 24h read
+- 2026-11-28T19:40:56+00:00 · Gudasol · — · none · effect review: no retire this week; none_samples=0; active=none,cool,fade-in,lift-contrast,warm
 - 2026-11-28T06:50:44+00:00 · Aquarius Academy · full · rotate to full until each arm has 4 posts with a 24h read
 - 2026-11-27T20:49:52+00:00 · Gudasol · full · rotate to full until each arm has 4 posts with a 24h read
 - 2026-11-27T07:18:16+00:00 · Aquarius Academy · full · rotate to full until each arm has 4 posts with a 24h read
 - 2026-11-26T21:05:17+00:00 · Gudasol · full · rotate to full until each arm has 4 posts with a 24h read
 - 2026-11-26T07:21:30+00:00 · Aquarius Academy · full · rotate to full until each arm has 4 posts with a 24h read
 - 2026-11-25T21:17:32+00:00 · Gudasol · full · rotate to full until each arm has 4 posts with a 24h read
-- 2026-11-25T07:32:22+00:00 · Aquarius Academy · full · rotate to full until each arm has 4 posts with a 24h read
-- 2026-11-24T22:02:57+00:00 · Gudasol · full · rotate to full until each arm has 4 posts with a 24h read
