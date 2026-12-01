@@ -268,7 +268,7 @@ function render() {
       <div class="desk__field" aria-hidden="true"></div>
       <p class="eyebrow">CEO desk</p>
       <h1>Shorts board</h1>
-      <p class="desk__lede">Waiting for the local API on port 8765. Run <code>python3 tools/ceo.py serve</code>.</p>
+      <p class="desk__lede">Waiting for the local API on port 8765.</p>
       ${state.message ? `<p class="desk__msg ${state.bad ? "is-bad" : ""}">${esc(state.message)}</p>` : ""}
       <button class="tetra-btn" type="button" data-act="refresh">Retry</button>
     `

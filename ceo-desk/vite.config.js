@@ -1,4 +1,6 @@
+import { spawn } from "node:child_process"
 import { createReadStream, existsSync, statSync } from "node:fs"
+import { connect } from "node:net"
 import { extname, join, normalize, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { defineConfig } from "vite"
@@ -50,7 +52,34 @@ export default defineConfig({
       },
     },
   },
-  plugins: [brandStatic()],
+  plugins: [
+    brandStatic(),
+    {
+      name: "ceo-api",
+      configureServer() {
+        connect({ host: "127.0.0.1", port: 8765 }, function () {
+          this.end()
+        }).on("error", () => {
+          if (globalThis.ceoApi && globalThis.ceoApi.exitCode == null) return
+          const child = spawn(
+            process.env.CEO_PYTHON ||
+              (existsSync("/Users/fresh/miniforge3/x86/bin/python3")
+                ? "/Users/fresh/miniforge3/x86/bin/python3"
+                : "python3"),
+            ["-u", resolve(root, "../tools/ceo.py"), "serve"],
+            {
+              cwd: resolve(root, ".."),
+              stdio: "inherit",
+            },
+          )
+          globalThis.ceoApi = child
+          process.on("exit", () => {
+            if (child.exitCode == null) child.kill()
+          })
+        })
+      },
+    },
+  ],
   build: {
     target: "esnext",
     rollupOptions: {
