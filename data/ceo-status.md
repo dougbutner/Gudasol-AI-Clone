@@ -1,6 +1,6 @@
 # CEO status
 
-Updated: 2026-12-01T01:23:46+00:00
+Updated: 2026-12-02T01:34:11+00:00
 
 Aquarius Academy: fill made 0; ready=0/10; Aquarius Academy: cut failed (download missing)
 
@@ -30,7 +30,7 @@ Aquarius Academy: fill made 0; ready=0/10; Aquarius Academy: cut failed (downloa
 clips on disk unused=4 used-and-deleted=2
 - Aquarius Academy kinds: ask, cloud, viral
   styles: invert, marker, neon, pill, shadow, stroke
-  last review: 2026-11-24T08:55:40+00:00 · keep hook · no hook retire this week
+  last review: 2026-12-02T01:34:04+00:00 · keep hook · no hook retire this week
 - Gudasol kinds: ask, cloud, viral
   styles: invert, marker, neon, pill, shadow, stroke
   last review: 2026-11-23T23:33:32+00:00 · keep hook · no hook retire this week
@@ -62,11 +62,11 @@ None yet.
 
 ## Last decisions
 
+- 2026-12-02T01:34:04+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-02T01:34:04+00:00 · Aquarius Academy · — · hook review: no hook retire this week
 - 2026-12-01T01:23:38+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
 - 2026-11-30T06:53:19+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
 - 2026-11-29T20:05:13+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
 - 2026-11-29T06:12:09+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
 - 2026-11-29T06:12:09+00:00 · Aquarius Academy · — · none · effect review: no retire this week; none_samples=0; active=none,cool,fade-in,lift-contrast,warm
 - 2026-11-28T19:40:56+00:00 · Gudasol · full · rotate to full until each arm has 4 posts with a 24h read
-- 2026-11-28T19:40:56+00:00 · Gudasol · — · none · effect review: no retire this week; none_samples=0; active=none,cool,fade-in,lift-contrast,warm
-- 2026-11-28T06:50:44+00:00 · Aquarius Academy · full · rotate to full until each arm has 4 posts with a 24h read
