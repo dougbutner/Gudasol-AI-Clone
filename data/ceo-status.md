@@ -1,6 +1,6 @@
 # CEO status
 
-Updated: 2026-12-04T20:28:15+00:00
+Updated: 2026-12-05T06:37:45+00:00
 
 Aquarius Academy: fill made 0; ready=0/10; Aquarius Academy: cut failed (download missing)
 
@@ -62,6 +62,7 @@ None yet.
 
 ## Last decisions
 
+- 2026-12-05T06:37:37+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
 - 2026-12-04T20:28:06+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
 - 2026-12-04T07:36:41+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
 - 2026-12-03T06:32:35+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
@@ -69,4 +70,3 @@ None yet.
 - 2026-12-02T01:34:04+00:00 · Aquarius Academy · — · hook review: no hook retire this week
 - 2026-12-01T01:23:38+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
 - 2026-11-30T06:53:19+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
-- 2026-11-29T20:05:13+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
