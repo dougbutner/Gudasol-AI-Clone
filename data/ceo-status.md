@@ -1,6 +1,6 @@
 # CEO status
 
-Updated: 2026-12-05T20:01:06+00:00
+Updated: 2026-12-06T06:24:02+00:00
 
 Aquarius Academy: fill made 0; ready=0/10; Aquarius Academy: cut failed (download missing)
 
@@ -19,7 +19,7 @@ Aquarius Academy: fill made 0; ready=0/10; Aquarius Academy: cut failed (downloa
 - Aquarius Academy active: none, cool, fade-in, lift-contrast, warm
   medians: none=n=0, cool=n=0, fade-in=n=0, lift-contrast=n=0, warm=n=0
   next bench: black-white
-  last review: 2026-11-29T06:12:09+00:00 · keep none · no retire this week; none_samples=0; active=none,cool,fade-in,lift-contrast,warm
+  last review: 2026-12-06T06:23:54+00:00 · keep none · no retire this week; none_samples=0; active=none,cool,fade-in,lift-contrast,warm
 - Gudasol active: none, cool, fade-in, lift-contrast, warm
   medians: none=n=0, cool=n=0, fade-in=n=0, lift-contrast=n=0, warm=n=0
   next bench: black-white
@@ -62,11 +62,11 @@ None yet.
 
 ## Last decisions
 
+- 2026-12-06T06:23:54+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-06T06:23:54+00:00 · Aquarius Academy · — · none · effect review: no retire this week; none_samples=0; active=none,cool,fade-in,lift-contrast,warm
 - 2026-12-05T20:00:58+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
 - 2026-12-05T06:37:37+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
 - 2026-12-04T20:28:06+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
 - 2026-12-04T07:36:41+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
 - 2026-12-03T06:32:35+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
 - 2026-12-02T01:34:04+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
-- 2026-12-02T01:34:04+00:00 · Aquarius Academy · — · hook review: no hook retire this week
-- 2026-12-01T01:23:38+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
