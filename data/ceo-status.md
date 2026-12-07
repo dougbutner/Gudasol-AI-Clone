@@ -1,8 +1,8 @@
 # CEO status
 
-Updated: 2026-12-01T03:30:07+00:00
+Updated: 2026-12-07T06:53:15+00:00
 
-Aquarius Academy: cadence open (0/5); no rendered short waiting; awaiting_approval=10; Aquarius Academy: cut failed (download missing)
+Aquarius Academy: fill made 0; ready=0/10; Aquarius Academy: cut failed (download missing)
 
 ## Projects
 
@@ -19,7 +19,7 @@ Aquarius Academy: cadence open (0/5); no rendered short waiting; awaiting_approv
 - Aquarius Academy active: none, cool, fade-in, lift-contrast, warm
   medians: none=n=0, cool=n=0, fade-in=n=0, lift-contrast=n=0, warm=n=0
   next bench: black-white
-  last review: 2026-11-28T20:39:47+00:00 · keep none · no retire this week; none_samples=0; active=none,cool,fade-in,lift-contrast,warm
+  last review: 2026-12-06T06:23:54+00:00 · keep none · no retire this week; none_samples=0; active=none,cool,fade-in,lift-contrast,warm
 - Gudasol active: none, cool, fade-in, lift-contrast, warm
   medians: none=n=0, cool=n=0, fade-in=n=0, lift-contrast=n=0, warm=n=0
   next bench: black-white
@@ -30,7 +30,7 @@ Aquarius Academy: cadence open (0/5); no rendered short waiting; awaiting_approv
 clips on disk unused=4 used-and-deleted=2
 - Aquarius Academy kinds: ask, cloud, viral
   styles: invert, marker, neon, pill, shadow, stroke
-  last review: 2026-11-24T08:55:40+00:00 · keep hook · no hook retire this week
+  last review: 2026-12-02T01:34:04+00:00 · keep hook · no hook retire this week
 - Gudasol kinds: ask, cloud, viral
   styles: invert, marker, neon, pill, shadow, stroke
   last review: 2026-11-30T23:37:56+00:00 · keep hook · no hook retire this week
@@ -59,15 +59,14 @@ None yet.
 - short 7 · Aquarius Academy · full · none · cloud/marker/cross · Aquarius Academy/what-is-chi-intro-to-energy-work-lightwork-chi-prana-ki-1-6/what-is-chi-intro-to-energy-work-lightwork-chi-prana-ki-1-6-s08-full-none-cloud.mp4 · What Is Chi ~~ Intro To Energy Work (Lightwork, Chi, Prana, Ki) (1/6)
 - short 8 · Aquarius Academy · main-bottom · none · ask/marker/diamond · Aquarius Academy/what-is-chi-intro-to-energy-work-lightwork-chi-prana-ki-1-6/what-is-chi-intro-to-energy-work-lightwork-chi-prana-ki-1-6-s09-main-bottom-none-ask.mp4 · What Is Chi ~~ Intro To Energy Work (Lightwork, Chi, Prana, Ki) (1/6)
 - short 9 · Aquarius Academy · full · none · viral/pill/stack/aiseo-1 · Aquarius Academy/what-is-chi-intro-to-energy-work-lightwork-chi-prana-ki-1-6/what-is-chi-intro-to-energy-work-lightwork-chi-prana-ki-1-6-s10-full-none-viral.mp4 · What Is Chi ~~ Intro To Energy Work (Lightwork, Chi, Prana, Ki) (1/6)
-- short 10 · Aquarius Academy · full · none · cloud/pill/diamond · Aquarius Academy/a-course-on-universal-consciousness-aquarius-academy/a-course-on-universal-consciousness-aquarius-academy-s05-full-none-cloud.mp4 · A Course on Universal Consciousness ⨇ Aquarius.Academy
 
 ## Last decisions
 
-- 2026-12-01T03:30:07+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
-- 2026-12-01T03:14:37+00:00 · Gudasol · full · rotate to full until each arm has 4 posts with a 24h read
-- 2026-12-01T03:14:37+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
-- 2026-12-01T03:00:10+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
-- 2026-12-01T02:42:29+00:00 · Gudasol · full · rotate to full until each arm has 4 posts with a 24h read
-- 2026-12-01T02:42:29+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
-- 2026-12-01T02:30:04+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
-- 2026-12-01T02:12:25+00:00 · Gudasol · full · rotate to full until each arm has 4 posts with a 24h read
+- 2026-12-07T06:53:06+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-06T20:00:15+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-06T06:23:54+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-06T06:23:54+00:00 · Aquarius Academy · — · none · effect review: no retire this week; none_samples=0; active=none,cool,fade-in,lift-contrast,warm
+- 2026-12-05T20:00:58+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-05T06:37:37+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-04T20:28:06+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-04T07:36:41+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
