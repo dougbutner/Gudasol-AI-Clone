@@ -1,7 +1,8 @@
 """Opening hook for a talking short.
 
 Bebas Neue, big and stacked tight, with a short Reels-style pop then a hold.
-A viral clip fills the frame, muted. Its text fades out from 1.5s over 0.5s.
+A viral clip fills the frame, muted, and plays to its own last frame.
+Its text fades out from 1.5s over 0.5s, or with the clip when the file is shorter.
 The clip file is deleted after the short that uses it is finished.
 """
 
@@ -9,7 +10,9 @@ from __future__ import annotations
 
 import math
 import re
+import ssl
 import subprocess
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from random import Random
@@ -222,12 +225,18 @@ def blocked(title: str, slug: str) -> bool:
 
 
 def _get(url: str, timeout: int = 25) -> str:
+    ctx = None
+    try:
+        import certifi
+        ctx = ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        ctx = None
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as response:
+    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as response:
         return response.read().decode("utf-8", "replace")
 
 
-def catalog() -> tuple[list[dict[str, str]], list[str]]:
+def catalog(subject: str = "") -> tuple[list[dict[str, str]], list[str]]:
     """Live clip list. Notes explain sources that did not yield a file."""
     groups: list[list[dict[str, str]]] = []
     notes: list[str] = []
@@ -311,6 +320,66 @@ def catalog() -> tuple[list[dict[str, str]], list[str]]:
             notes.append("viralhooks.org editor: page mentions mp4 but none were direct files")
     except Exception as exc:
         notes.append(f"viralhooks.org: {exc}")
+    if subject:
+        freq: dict[str, int] = {}
+        for word in re.findall(r"[A-Za-z0-9']+", subject):
+            low = word.lower().strip("'")
+            if len(low) < 4 or low in _STOP:
+                continue
+            freq[low] = freq.get(low, 0) + 1
+        mixkit: list[dict[str, str]] = []
+        coverr: list[dict[str, str]] = []
+        seen_url: set[str] = set()
+        for term in sorted(freq, key=lambda w: (-freq[w], -len(w)))[:4]:
+            try:
+                page = _get(f"https://mixkit.co/free-stock-video/{urllib.parse.quote(term)}/")
+                found = 0
+                for vid, title in re.findall(
+                    r'src="https://assets\.mixkit\.co/videos/(\d+)/[^"]+"[^>]*alt="([^"]+)"',
+                    page,
+                ):
+                    title = title.replace("&amp;", "&").strip()
+                    url = f"https://assets.mixkit.co/videos/{vid}/{vid}-720.mp4"
+                    if url in seen_url or blocked(title, vid):
+                        continue
+                    seen_url.add(url)
+                    mixkit.append({
+                        "source": "mixkit",
+                        "slug": f"mixkit-{vid}",
+                        "title": title,
+                        "url": url,
+                    })
+                    found += 1
+                    if found == 8:
+                        break
+                notes.append(f"mixkit {term}: {found} clips")
+            except Exception as exc:
+                notes.append(f"mixkit {term}: {exc}")
+            try:
+                page = _get(f"https://coverr.co/s?q={urllib.parse.quote(term)}")
+                found = 0
+                for folder in re.findall(r"https://cdn\.coverr\.co/videos/([^/\"']+)/360p\.mp4", page):
+                    url = f"https://cdn.coverr.co/videos/{folder}/360p.mp4"
+                    name = re.sub(r"^coverr-(?:premium-|temp-)?", "", folder)
+                    name = re.sub(r"-(?:mp4-)?\d+$", "", name).replace("-", " ").strip()
+                    slug = "cvr-" + re.sub(r"[^a-z0-9]+", "-", folder.lower()).strip("-")[:70]
+                    if url in seen_url or blocked(name, slug):
+                        continue
+                    seen_url.add(url)
+                    coverr.append({
+                        "source": "coverr",
+                        "slug": slug,
+                        "title": name or folder,
+                        "url": url,
+                    })
+                    found += 1
+                    if found == 8:
+                        break
+                notes.append(f"coverr {term}: {found} clips")
+            except Exception as exc:
+                notes.append(f"coverr {term}: {exc}")
+        groups.append(mixkit)
+        groups.append(coverr)
     rows: list[dict[str, str]] = []
     depth = max((len(group) for group in groups), default=0)
     for i in range(depth):
@@ -356,15 +425,19 @@ def burn(picture: Path, dest: Path, mov: Path, clip: Path | None, work: Path) ->
     duration = probe_duration(picture)
     inputs = ["-i", str(picture)]
     use_clip = clip is not None and clip.is_file()
+    span = probe_duration(clip) if use_clip else 0.0
+    if use_clip and (span < 0.4 or span > 8):
+        use_clip = False
+        span = 0.0
     if use_clip:
         inputs += ["-i", str(clip)]
     inputs += ["-i", str(mov)]
     if use_clip:
         filt = (
             f"[1:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,"
-            f"tpad=stop_mode=clone:stop_duration={HOLD:.3f},trim=duration={HOLD:.3f},setpts=PTS-STARTPTS[clip];"
-            f"[2:v]format=rgba[hk];"
-            f"[0:v][clip]overlay=0:0:enable='lt(t,{HOLD:.3f})'[mid];"
+            f"trim=duration={span:.3f},setpts=PTS-STARTPTS[clip];"
+            f"[2:v]format=rgba,trim=duration={min(span, HOLD):.3f},setpts=PTS-STARTPTS[hk];"
+            f"[0:v][clip]overlay=0:0:enable='lt(t,{span:.3f})'[mid];"
             f"[mid][hk]overlay=0:0:eof_action=pass[vout]"
         )
     else:
@@ -391,4 +464,4 @@ def burn(picture: Path, dest: Path, mov: Path, clip: Path | None, work: Path) ->
     except subprocess.CalledProcessError as exc:
         err = exc.stderr.decode("utf-8", "replace")[-900:] if exc.stderr else str(exc)
         raise RuntimeError(err) from exc
-    return HOLD
+    return span if use_clip else 0.0

@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import ssl
 import subprocess
 import sys
@@ -36,6 +37,7 @@ def https_opener() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(urllib.request.HTTPSHandler(context=context))
 
 ROOT = Path(__file__).resolve().parents[1]
+os.environ["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + os.environ.get("PATH", "")
 NANGO_DIR = ROOT / "nango"
 CONNECTIONS_PATH = NANGO_DIR / "connections.json"
 EXAMPLE_CONNECTIONS = Path(__file__).resolve().parent / "share_connections.example.json"
@@ -99,7 +101,7 @@ PLATFORMS: dict[str, dict[str, Any]] = {
 
 def die(message: str, code: int = 1) -> None:
     print(message, file=sys.stderr)
-    raise SystemExit(code)
+    raise SystemExit(message if code == 1 else f"{code}: {message}")
 
 
 def load_env(path: Path) -> None:
@@ -386,6 +388,38 @@ def letterbox_16x9(src: Path) -> Path:
     return out
 
 
+def _yt_title_key(title: str) -> str:
+    text = re.sub(r"\s+", " ", (title or "").strip().lower())
+    return re.sub("^aquarius academy\\s*[|\u2a07]+\\s*", "", text).strip()
+
+
+def youtube_same_title(client: Nango, cfg: dict[str, Any], title: str) -> dict[str, str] | None:
+    """An upload this channel already has under this title. None when none matches."""
+    want = _yt_title_key(title)
+    if not want:
+        return None
+    try:
+        _, _, data = client.proxy(
+            "GET",
+            cfg["integration_id"],
+            cfg["connection_id"],
+            "/youtube/v3/search",
+            params={"part": "snippet", "forMine": "true", "type": "video", "q": title[:80], "maxResults": "15"},
+        )
+    except Exception as exc:
+        print(f"youtube title check failed: {exc}")
+        return None
+    for item in (data or {}).get("items") or []:
+        sn = item.get("snippet") or {}
+        if _yt_title_key(sn.get("title") or "") != want:
+            continue
+        vid = str((item.get("id") or {}).get("videoId") or "")
+        if not vid:
+            continue
+        return {"id": vid, "url": f"https://www.youtube.com/watch?v={vid}"}
+    return None
+
+
 def publish_youtube(
     client: Nango,
     cfg: dict[str, Any],
@@ -417,30 +451,41 @@ def publish_youtube(
             "X-Upload-Content-Type": "video/mp4",
         },
     )
-    location = headers.get("location")
+    location = headers.get("location") or ""
     if not location:
         die(f"YouTube did not return an upload Location header (HTTP {status}).")
     parsed = urllib.parse.urlparse(location)
-    endpoint = parsed.path + (f"?{parsed.query}" if parsed.query else "")
-    _, _, result = client.proxy(
-        "PUT",
-        cfg["integration_id"],
-        cfg["connection_id"],
-        endpoint,
-        data=video.read_bytes(),
-        headers={"Content-Type": "video/mp4"},
-        timeout=600,
-    )
-    return result
+    if "googleapis.com" not in (parsed.netloc or ""):
+        path = parsed.path if parsed.path.startswith("/") else f"/{parsed.path}"
+        location = "https://www.googleapis.com" + path + (f"?{parsed.query}" if parsed.query else "")
+    try:
+        with https_opener().open(
+            urllib.request.Request(
+                location,
+                data=video.read_bytes(),
+                method="PUT",
+                headers={"Content-Type": "video/mp4", "Content-Length": str(size)},
+            ),
+            timeout=600,
+        ) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        err = exc.read().decode("utf-8", errors="replace")
+        die(f"YouTube upload HTTP {exc.code}: {err[:400]}")
+    try:
+        return json.loads(raw) if raw else {}
+    except json.JSONDecodeError:
+        return {"raw": raw}
 
 
 def tiktok_init_body(video: Path, title: str, privacy: str, inbox: bool) -> dict[str, Any]:
     size = video.stat().st_size
+    chunk = size if size <= 64 * 1024 * 1024 else 10_000_000
     source = {
         "source": "FILE_UPLOAD",
         "video_size": size,
-        "chunk_size": size,
-        "total_chunk_count": 1,
+        "chunk_size": chunk,
+        "total_chunk_count": max(1, size // chunk),
     }
     if inbox:
         return {"source_info": source}
@@ -468,18 +513,27 @@ def tiktok_upload_url_from(init: Any) -> str | None:
 
 def tiktok_put_video(upload_url: str, video: Path) -> str:
     size = video.stat().st_size
-    req = urllib.request.Request(
-        upload_url,
-        data=video.read_bytes(),
-        method="PUT",
-        headers={
-            "Content-Type": "video/mp4",
-            "Content-Length": str(size),
-            "Content-Range": f"bytes 0-{size - 1}/{size}",
-        },
-    )
-    with https_opener().open(req, timeout=600) as resp:
-        return resp.read().decode("utf-8", errors="replace") or "ok"
+    chunk = size if size <= 64 * 1024 * 1024 else 10_000_000
+    raw = video.read_bytes()
+    start = 0
+    last = ""
+    for i in range(max(1, size // chunk)):
+        end = size if i == max(1, size // chunk) - 1 else start + chunk
+        piece = raw[start:end]
+        req = urllib.request.Request(
+            upload_url,
+            data=piece,
+            method="PUT",
+            headers={
+                "Content-Type": "video/mp4",
+                "Content-Length": str(len(piece)),
+                "Content-Range": f"bytes {start}-{end - 1}/{size}",
+            },
+        )
+        with https_opener().open(req, timeout=600) as resp:
+            last = resp.read().decode("utf-8", errors="replace") or "ok"
+        start = end
+    return last
 
 
 def publish_tiktok_direct(video: Path, title: str, privacy: str) -> Any:
@@ -684,7 +738,7 @@ def publish_pinterest(
         media_id = str(media["media_id"])
         state = ""
         status_body: Any = None
-        for _ in range(12):
+        for _ in range(36):
             _, _, status_body = client.proxy(
                 "GET",
                 cfg["integration_id"],

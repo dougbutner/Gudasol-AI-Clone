@@ -41,6 +41,57 @@
   margin: 0;
 }
 
+.desk__promo-version {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--tetra-glass-border);
+}
+
+.desk__promo-version pre {
+  max-height: 16rem;
+}
+
+.desk__promo-post {
+  white-space: pre-wrap;
+  font: inherit;
+  line-height: 1.55;
+  max-height: 70vh;
+  overflow: auto;
+  margin: 8px 0 0;
+  color: var(--tetra-ink-dim);
+}
+
+.desk__promo-slide {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.28s ease;
+}
+
+.desk__promo-slide.is-open {
+  grid-template-rows: 1fr;
+}
+
+.desk__promo-slide > div {
+  overflow: hidden;
+}
+
+.desk__promo-slide textarea {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 10px;
+  border: 1px solid var(--tetra-glass-border);
+  background: var(--tetra-void);
+  color: var(--tetra-ink);
+  border-radius: 0;
+  font: inherit;
+  padding: 10px 12px;
+  resize: vertical;
+}
+
+.desk__promo-slide .tetra-btn {
+  margin-top: 10px;
+}
+
 .desk__tabs {
   display: flex;
   flex-wrap: wrap;
@@ -353,6 +404,8 @@ button.desk__chip {
   list-style: none;
   margin: 12px 0 0;
   padding: 0;
+  max-height: 70vh;
+  overflow: auto;
 }
 
 .desk__order li {
@@ -386,6 +439,9 @@ button.desk__chip {
 .desk__order-title {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .desk__order-meta {

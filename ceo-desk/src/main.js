@@ -34,6 +34,9 @@ const state = {
   skool: null,
   skoolId: 0,
   skoolEdit: false,
+  promo: null,
+  promoEdit: "",
+  promoNotes: [],
 }
 
 mountTetraChrome({
@@ -43,6 +46,7 @@ mountTetraChrome({
     { href: "#queue", label: "Queue" },
     { href: "#past", label: "Past" },
     { href: "#skool", label: "Skool" },
+    { href: "#promo", label: "Promo" },
     { href: "#settings", label: "Settings" },
     { href: "#actions", label: "Actions" },
   ],
@@ -50,6 +54,7 @@ mountTetraChrome({
     { href: "#queue", label: "Queue" },
     { href: "#past", label: "Past" },
     { href: "#skool", label: "Skool" },
+    { href: "#promo", label: "Promo" },
     { href: "#settings", label: "Settings" },
     { href: "https://tetra.earth", label: "tetra.earth" },
   ],
@@ -89,6 +94,13 @@ function esc(value) {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
+}
+
+function ago(iso) {
+  const then = Date.parse(iso)
+  if (!then) return ""
+  const days = Math.floor((Date.now() - then) / 86400000)
+  return days <= 0 ? "today" : `${days}d ago`
 }
 
 function postQueue(niche) {
@@ -186,7 +198,6 @@ function postedCalendar(days, selected) {
 
 function shortCard(short, nextId, queueIds) {
   const errors = (short.platforms || []).filter((p) => p.state === "error")
-  const hasPost = (short.platforms || []).some((p) => p.state === "posted")
   const queued = queueIds.has(short.id)
   const editing = state.editId === short.id
   const copy = state.copy && state.copy.id === short.id ? state.copy : null
@@ -214,7 +225,7 @@ function shortCard(short, nextId, queueIds) {
                     <button class="tetra-btn" type="button" data-act="post" data-id="${short.id}" ${state.busy ? "disabled" : ""}>Post now</button>
                     ${queued ? `<button class="tetra-btn" type="button" data-act="to-top" data-id="${short.id}" ${state.busy ? "disabled" : ""}>To top</button>` : ""}
                     ${queued ? `<button class="tetra-btn" type="button" data-act="to-bottom" data-id="${short.id}" ${state.busy ? "disabled" : ""}>To bottom</button>` : ""}
-                    ${hasPost || short.status === "rendered" || short.status === "posted" || short.status === "failed" ? `<button class="tetra-btn" type="button" data-act="remove" data-id="${short.id}" ${state.busy ? "disabled" : ""}>Remove</button>` : ""}
+                    <button class="tetra-btn" type="button" data-act="remove" data-id="${short.id}" ${state.busy ? "disabled" : ""}>Delete</button>
                   </div>
                 </div>
                 <video class="desk__player" controls preload="metadata" src="${esc(short.media || "")}"></video>
@@ -260,6 +271,10 @@ function render() {
   state.clearUrls = false
   if (location.hash === "#skool") {
     renderSkool()
+    return
+  }
+  if (location.hash === "#promo") {
+    renderPromo()
     return
   }
 
@@ -420,6 +435,7 @@ function render() {
                 <span class="desk__order-title">${esc(source.title || source.youtube_id)}</span>
                 <span class="desk__order-meta">${source.made}/${source.shorts_max}${source.status === "download_failed" ? " · failed" : ""}</span>
                 <button class="tetra-btn" type="button" data-act="render-source" data-id="${source.id}" ${state.busy ? "disabled" : ""}>Render</button>
+                <button class="tetra-btn" type="button" data-act="remove-source" data-id="${source.id}" ${state.busy ? "disabled" : ""}>Delete</button>
               </li>`,
                 )
                 .join("")}</ol>`
@@ -445,7 +461,8 @@ function render() {
                   (short, index) => `
               <li draggable="true" data-qid="${short.id}" class="${index === 0 ? "is-next" : ""}">
                 <span class="desk__order-n">${index === 0 ? "Next" : index + 1}</span>
-                <span>${esc(short.post_title || short.title || "untitled")}</span>
+                <span class="desk__order-title">${esc(short.post_title || short.title || "untitled")}</span>
+                <button class="tetra-btn" type="button" data-act="remove" data-id="${short.id}" ${state.busy ? "disabled" : ""}>Delete</button>
               </li>`,
                 )
                 .join("")}</ol>`
@@ -601,6 +618,116 @@ function renderSkool() {
   }
 }
 
+function promoCard(hit) {
+  const versions = (hit.versions || [])
+    .map((version) => {
+      const editing = state.promoEdit === `${hit.id}:${version.key}`
+      const meta = [version.length, version.mention].filter(Boolean).join(" · ")
+      return `<div class="desk__promo-version">
+        <div class="desk__actions">
+          <span class="desk__short-meta">${esc(version.label)}${meta ? ` · ${esc(meta)}` : ""}</span>
+          <button class="tetra-btn" type="button" data-act="promo-copy">Copy</button>
+          <button class="tetra-btn" type="button" data-act="promo-edit" data-id="${hit.id}" data-key="${esc(version.key)}">${editing ? "Close" : "Edit"}</button>
+        </div>
+        <pre class="desk__copy desk__skool-body">${esc(version.text || "Not generated yet.")}</pre>
+        <div class="desk__promo-slide${editing ? " is-armed" : ""}">
+          <div>
+            ${
+              editing
+                ? `<textarea id="promo_note" rows="3" placeholder="How should this comment change?"></textarea>
+                   <button class="tetra-btn" type="button" data-act="promo-again" data-id="${hit.id}" data-key="${esc(version.key)}" ${state.busy ? "disabled" : ""}>Generate</button>`
+                : ""
+            }
+          </div>
+        </div>
+      </div>`
+    })
+    .join("")
+  return `<article class="desk__short" id="promo-${hit.id}">
+    <div class="desk__short-head">
+      <div>
+        <p class="desk__next">${esc(hit.course_code)} · ${esc(hit.platform)} · ${esc(hit.status)}</p>
+        <h3 class="desk__short-title"><a href="${esc(hit.url)}" target="_blank" rel="noreferrer">${esc(hit.title || "untitled")}</a></h3>
+        <p class="desk__short-meta">${esc(hit.author)}${hit.posted_at ? ` · ${esc(ago(hit.posted_at))}` : ""}${
+          hit.link_url
+            ? ` · <a href="${esc(hit.link_url)}" target="_blank" rel="noreferrer">${esc(hit.link_label || "lesson")}</a>`
+            : ""
+        }</p>
+        ${hit.note && hit.status !== "skip" ? `<p class="desk__msg is-bad">${esc(hit.note)}</p>` : ""}
+      </div>
+      <div class="desk__actions">
+        <button class="tetra-btn" type="button" data-act="promo-generate" data-id="${hit.id}" ${state.busy ? "disabled" : ""}>Generate</button>
+        <button class="tetra-btn" type="button" data-act="promo-shuffle" data-id="${hit.id}" ${state.busy ? "disabled" : ""}>Shuffle lengths</button>
+        <button class="tetra-btn" type="button" data-act="promo-dismiss" data-id="${hit.id}" ${state.busy ? "disabled" : ""}>Dismiss</button>
+      </div>
+    </div>
+    ${hit.post || hit.excerpt ? `<pre class="desk__promo-post">${esc(hit.post || hit.excerpt)}</pre>` : ""}
+    ${hit.status === "skip" ? `<p class="desk__copy">${esc(hit.note || "Not about this course.")}</p>` : versions}
+  </article>`
+}
+
+function renderPromo() {
+  const y = window.scrollY
+  const data = state.promo
+  if (!data) {
+    app.innerHTML = `
+      <div class="desk__field" aria-hidden="true"></div>
+      <p class="eyebrow">CEO desk</p>
+      <h1>Promo</h1>
+      <p class="desk__lede">Loading comment drafts.</p>
+      ${state.message ? `<p class="desk__msg ${state.bad ? "is-bad" : ""}">${esc(state.message)}</p>` : ""}
+      <button class="tetra-btn" type="button" data-act="promo-refresh">Refresh</button>
+    `
+    bind()
+    return
+  }
+  const hits = data.hits || []
+  const open = hits.filter((hit) => hit.status !== "skip")
+  const skipped = hits.filter((hit) => hit.status === "skip")
+  app.innerHTML = `
+    <div class="desk__field" aria-hidden="true"></div>
+    <header class="desk__hero">
+      <p class="eyebrow">CEO desk</p>
+      <h1>Promo</h1>
+      <p class="desk__lede">
+        Recent posts about published courses. Generate a comment, then copy it.
+        Nothing here is posted for you.
+      </p>
+    </header>
+    ${state.message ? `<p class="desk__msg ${state.bad ? "is-bad" : ""}">${esc(state.message)}</p>` : ""}
+    ${(state.promoNotes || []).length ? `<p class="desk__short-meta">${esc(state.promoNotes.join(" · "))}</p>` : ""}
+    <section class="desk__actions">
+      <button class="tetra-btn" type="button" data-act="promo-refresh" ${state.busy ? "disabled" : ""}>Refresh</button>
+      <button class="tetra-btn" type="button" data-act="promo-find" ${state.busy ? "disabled" : ""}>Find</button>
+      <button class="tetra-btn" type="button" data-act="promo-generate" ${state.busy ? "disabled" : ""}>Generate open</button>
+    </section>
+    <section class="desk__panel">
+      <h2>Posts</h2>
+      ${open.length ? open.map((hit) => promoCard(hit)).join("") : `<p class="desk__empty">No posts yet. Find looks at the last 30 days.</p>`}
+    </section>
+    ${
+      skipped.length
+        ? `<section class="desk__panel"><h2>Skipped</h2>${skipped.map((hit) => promoCard(hit)).join("")}</section>`
+        : ""
+    }
+  `
+  bind()
+  const slide = app.querySelector(".desk__promo-slide.is-armed")
+  if (slide) {
+    requestAnimationFrame(() => {
+      slide.classList.add("is-open")
+      app.querySelector("#promo_note")?.focus()
+    })
+  }
+  if (state.jump) {
+    state.jump = false
+    const target = location.hash ? document.querySelector(location.hash) : null
+    if (target) target.scrollIntoView()
+  } else {
+    window.scrollTo(0, y)
+  }
+}
+
 function bind() {
   app.querySelectorAll("[data-niche]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -617,6 +744,10 @@ function bind() {
   let fromId = ""
   app.querySelectorAll("[data-qid]").forEach((row) => {
     row.addEventListener("dragstart", (event) => {
+      if (event.target.closest("button")) {
+        event.preventDefault()
+        return
+      }
       fromId = row.getAttribute("data-qid") || ""
       event.dataTransfer.effectAllowed = "move"
       event.dataTransfer.setData("text/plain", fromId)
@@ -638,12 +769,16 @@ function bind() {
       commitOrder(ids)
     })
   })
-  app.querySelectorAll("[data-act='render-source']").forEach((btn) => {
+  app.querySelectorAll(".desk__order button").forEach((btn) => {
     btn.addEventListener("mousedown", (event) => event.stopPropagation())
   })
   let fromSource = ""
   app.querySelectorAll("[data-sid]").forEach((row) => {
     row.addEventListener("dragstart", (event) => {
+      if (event.target.closest("button")) {
+        event.preventDefault()
+        return
+      }
       fromSource = row.getAttribute("data-sid") || ""
       event.dataTransfer.effectAllowed = "move"
       event.dataTransfer.setData("text/plain", fromSource)
@@ -746,7 +881,41 @@ async function onAction(act, btn) {
     render()
     return
   }
-  if (state.busy && act !== "refresh" && act !== "skool-refresh") return
+  if (act === "promo-edit") {
+    const next = `${btn.getAttribute("data-id")}:${btn.getAttribute("data-key")}`
+    state.promoEdit = state.promoEdit === next ? "" : next
+    render()
+    return
+  }
+  if (act === "promo-cancel") {
+    state.promoEdit = ""
+    render()
+    return
+  }
+  if (act === "promo-copy") {
+    const text = btn.closest(".desk__promo-version")?.querySelector("pre")?.textContent || ""
+    const done = () => {
+      setMsg("Copied.")
+      render()
+    }
+    const fail = (err) => {
+      setMsg(String(err.message || err), true)
+      render()
+    }
+    window.focus()
+    navigator.clipboard.writeText(text).then(done, () => {
+      const box = document.createElement("textarea")
+      box.value = text
+      document.body.appendChild(box)
+      box.select()
+      const ok = document.execCommand("copy")
+      box.remove()
+      if (ok) done()
+      else fail(new Error("Could not copy. Select the comment and copy it."))
+    })
+    return
+  }
+  if (state.busy && act !== "refresh" && act !== "skool-refresh" && act !== "promo-refresh") return
   const niche = currentNiche()
   const draft = {
     ready_min: Number(app.querySelector("#ready_min")?.value),
@@ -760,6 +929,13 @@ async function onAction(act, btn) {
     title: app.querySelector("#edit_title")?.value || "",
     description: app.querySelector("#edit_description")?.value || "",
     tagsText: app.querySelector("#edit_tags")?.value || "",
+  }
+  const promoBody = act === "promo-save" ? app.querySelector("#promo_body")?.value || "" : ""
+  const promoNote = act === "promo-again" ? (app.querySelector("#promo_note")?.value || "").trim() : ""
+  if (act === "promo-again" && !promoNote) {
+    setMsg("Write how this comment should change.", true)
+    render()
+    return
   }
   if ((act === "to-top" || act === "to-bottom") && niche) {
     const ids = postQueue(niche).map((short) => short.id)
@@ -855,6 +1031,10 @@ async function onAction(act, btn) {
       const data = await api("/api/queue/remove", { short_id: draft.short_id })
       state.status = data.status
       setMsg(`Removed short ${draft.short_id}.`)
+    } else if (act === "remove-source") {
+      const data = await api("/api/sources/remove", { source_id: draft.short_id })
+      state.status = data.status
+      setMsg(`Removed that video from the render queue.`)
     } else if (act === "to-top" || act === "to-bottom") {
       const data = await api("/api/queue/order", { project: niche.name, ids: draft.ids })
       state.status = data.status
@@ -906,6 +1086,48 @@ async function onAction(act, btn) {
       })
       state.skool = data.skool
       setMsg(data.note || "Retry finished.")
+    } else if (act === "promo-refresh") {
+      state.promo = await api("/api/promo")
+      setMsg("Promo refreshed.")
+    } else if (act === "promo-find") {
+      const data = await api("/api/promo/find", {})
+      state.promo = data.promo
+      state.promoNotes = data.notes || []
+      setMsg(
+        data.notes?.length && !data.added ? data.notes[0] : `Found ${data.added || 0} new posts.`,
+        Boolean(data.notes?.length && !data.added),
+      )
+    } else if (act === "promo-generate" || act === "promo-shuffle") {
+      const data = await api("/api/promo/generate", {
+        id: Number(btn.getAttribute("data-id") || 0),
+        shuffle: act === "promo-shuffle",
+      })
+      state.promo = data.promo
+      state.promoEdit = ""
+      setMsg(data.errors?.length ? data.errors.join("; ") : `Drafted ${data.generated || 0}.`, Boolean(data.errors?.length))
+    } else if (act === "promo-again") {
+      const data = await api("/api/promo/generate", {
+        id: Number(btn.getAttribute("data-id") || 0),
+        key: btn.getAttribute("data-key") || "",
+        instruction: promoNote,
+      })
+      state.promo = data.promo
+      state.promoEdit = ""
+      setMsg(data.errors?.length ? data.errors.join("; ") : "Comment rewritten.", Boolean(data.errors?.length))
+    } else if (act === "promo-save") {
+      const data = await api("/api/promo/save", {
+        id: Number(btn.getAttribute("data-id") || 0),
+        key: btn.getAttribute("data-key") || "",
+        body: promoBody,
+      })
+      state.promo = data.promo
+      state.promoEdit = ""
+      setMsg("Comment saved.")
+    } else if (act === "promo-dismiss") {
+      const data = await api("/api/promo/dismiss", { id: Number(btn.getAttribute("data-id") || 0) })
+      state.promo = data.promo
+      if (state.promoEdit.startsWith(`${btn.getAttribute("data-id")}:`)) state.promoEdit = ""
+      setMsg("Dismissed.")
     }
   } catch (err) {
     const text = String(err.message || err)
@@ -941,6 +1163,13 @@ async function load() {
   } catch {
     /* Skool page can refresh on its own */
   }
+  if (location.hash === "#promo") {
+    try {
+      state.promo = await api("/api/promo")
+    } catch {
+      /* Promo page can refresh on its own */
+    }
+  }
 }
 
 window.addEventListener("hashchange", () => {
@@ -949,6 +1178,18 @@ window.addEventListener("hashchange", () => {
     api("/api/skool")
       .then((data) => {
         state.skool = data
+        render()
+      })
+      .catch((err) => {
+        setMsg(String(err.message || err), true)
+        render()
+      })
+    return
+  }
+  if (location.hash === "#promo" && !state.promo) {
+    api("/api/promo")
+      .then((data) => {
+        state.promo = data
         render()
       })
       .catch((err) => {
@@ -966,18 +1207,37 @@ setInterval(async () => {
     if (data.on) state.progress = data
     else if (!state.busy && state.progress?.on) {
       state.progress = null
+      const status = await api("/api/status")
+      state.status = status
+      state.refreshed = Date.now()
       render()
       return
     }
     const lab = app.querySelector(".desk__meter-label")
     const bar = app.querySelector(".desk__meter-track span")
     const track = app.querySelector(".desk__meter-track")
-    if (!data.on || !lab || !bar) return
-    const file = String(data.label || "").match(/(\d+(?:\.\d+)?)%\s*$/)
-    const shown = file ? Math.round(Number(file[1])) : data.pct || 0
-    lab.textContent = file ? data.label : `${data.label || "🎬 rendering"} ${data.pct || 0}%`
-    bar.style.width = `${shown}%`
-    if (track) track.setAttribute("aria-valuenow", String(shown))
+    if ((data.on || state.busy) && lab && bar && data.label) {
+      const file = String(data.label || "").match(/(\d+(?:\.\d+)?)%\s*$/)
+      const shown = file ? Math.round(Number(file[1])) : data.pct || 0
+      lab.textContent = file ? data.label : `${data.label} ${data.pct || 0}%`
+      bar.style.width = `${shown}%`
+      if (track) track.setAttribute("aria-valuenow", String(shown))
+    }
+    if (!state.busy && !app.contains(document.activeElement) && Date.now() - (state.refreshed || 0) > 30000) {
+      state.refreshed = Date.now()
+      const status = await api("/api/status")
+      const sig = (payload) =>
+        (payload?.niches || [])
+          .map(
+            (n) =>
+              `${n.ready}:${(n.shorts || []).map((s) => `${s.id}${s.status}${(s.platforms || []).map((p) => p.state).join("")}`).join(",")}:${(n.queued_sources || []).map((s) => `${s.id}${s.made}${s.status}`).join(",")}`,
+          )
+          .join("|")
+      if (sig(status) !== sig(state.status)) {
+        state.status = status
+        render()
+      }
+    }
   } catch {
     /* the bar keeps the last reading */
   }

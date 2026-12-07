@@ -65,6 +65,7 @@ import hooks  # noqa: E402
 import make_shorts as shorts  # noqa: E402
 import post_copy  # noqa: E402
 import share_shorts as share  # noqa: E402
+import promo  # noqa: E402
 import skool_promo  # noqa: E402
 
 DATA = ROOT / "data"
@@ -379,33 +380,76 @@ def choose_hook(conn: sqlite3.Connection, niche: str, rng: random.Random) -> tup
     )
 
 
-def take_clip(conn: sqlite3.Connection) -> tuple[Path | None, str | None, str | None]:
-    """An unused clip already on disk, or one new download. None when the libraries miss."""
+def take_clip(conn: sqlite3.Connection, subject: str) -> tuple[Path | None, str | None, str | None]:
+    """A clip whose title shares a content word with this short. None when none match."""
     inbox = DATA / "hooks"
     inbox.mkdir(parents=True, exist_ok=True)
-    row = conn.execute(
-        "SELECT url, slug FROM hook_clips WHERE used_at IS NULL ORDER BY fetched_at LIMIT 1"
-    ).fetchone()
-    if row:
-        path = inbox / f"{row['slug']}.mp4"
-        if path.is_file() or hooks.save(row["url"], path):
-            return path, row["slug"], row["url"]
-    rows, _notes = hooks.catalog()
-    have = {item["url"] for item in conn.execute("SELECT url FROM hook_clips")}
+    want = {
+        w.lower()
+        for w in re.findall(r"[A-Za-z0-9']+", subject or "")
+        if len(w) > 2 and w.lower() not in hooks._STOP
+    }
+    if not want:
+        return None, None, None
+    rows, _notes = hooks.catalog(subject)
+    seen = {item["url"] for item in rows}
+    for row in conn.execute(
+        "SELECT url, source, slug, title FROM hook_clips WHERE used_at IS NULL"
+    ):
+        if row["url"] not in seen:
+            rows.append({
+                "url": row["url"],
+                "source": row["source"] or "",
+                "slug": row["slug"],
+                "title": row["title"] or "",
+            })
+    have = {item["url"] for item in conn.execute("SELECT url FROM hook_clips WHERE used_at IS NOT NULL")}
+    ranked = []
     for item in rows:
         if item["url"] in have or hooks.blocked(item["title"], item["slug"]):
             continue
+        hit = want & set(re.findall(r"[a-z0-9']+", f"{item['title']} {item['slug']}".lower()))
+        if hit:
+            ranked.append((len(hit), item))
+    ranked.sort(key=lambda pair: (-pair[0], pair[1]["slug"]))
+    known = {item["url"] for item in conn.execute("SELECT url FROM hook_clips")}
+    tried = 0
+    for _n, item in ranked:
+        if tried >= 12:
+            break
+        tried += 1
         path = inbox / f"{item['slug']}.mp4"
-        if not hooks.save(item["url"], path):
+        if not path.is_file() and not hooks.save(item["url"], path):
             continue
-        conn.execute(
-            """
-            INSERT INTO hook_clips (url, source, slug, title, fetched_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (item["url"], item["source"], item["slug"], item["title"], utc_now()),
-        )
-        conn.commit()
+        span = shorts.probe_duration(path)
+        if span < 0.4 or span > 8:
+            path.unlink(missing_ok=True)
+            if item["url"] not in known:
+                conn.execute(
+                    """
+                    INSERT INTO hook_clips (url, source, slug, title, fetched_at, used_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (item["url"], item["source"], item["slug"], item["title"], utc_now(), utc_now()),
+                )
+            else:
+                conn.execute(
+                    "UPDATE hook_clips SET used_at = ? WHERE url = ?",
+                    (utc_now(), item["url"]),
+                )
+            conn.commit()
+            known.add(item["url"])
+            have.add(item["url"])
+            continue
+        if item["url"] not in known:
+            conn.execute(
+                """
+                INSERT INTO hook_clips (url, source, slug, title, fetched_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (item["url"], item["source"], item["slug"], item["title"], utc_now()),
+            )
+            conn.commit()
         return path, item["slug"], item["url"]
     return None, None, None
 
@@ -524,9 +568,10 @@ def review_hooks(conn: sqlite3.Connection, niche: str) -> str:
 
 def connect() -> sqlite3.Connection:
     DATA.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode=WAL").fetchone()
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS projects (
@@ -619,6 +664,7 @@ def connect() -> sqlite3.Connection:
     )
     migrate(conn)
     skool_promo.ensure_tables(conn)
+    promo.ensure_tables(conn)
     for niche in niche_dirs():
         upsert_project(conn, niche)
         ensure_settings(conn, niche.name)
@@ -1644,7 +1690,7 @@ def cut_one(
                 hook_reason = f"pass hook {kind}/{style}/{shape}"
             clip_slug = None
             if kind == "viral":
-                clip_path, clip_slug, clip_url = take_clip(conn)
+                clip_path, clip_slug, clip_url = take_clip(conn, subject)
                 if clip_path is None:
                     kind = "ask" if "ask" in active_hook_names(conn, niche.name, "kind") else "cloud"
                     hook_reason = f"{hook_reason}; no viral clip, use {kind}"
@@ -1901,7 +1947,7 @@ def taken_titles(conn: sqlite3.Connection, niche: str, short_id: int) -> list[st
     ]
 
 
-def ensure_copy(conn: sqlite3.Connection, short_id: int) -> None:
+def ensure_copy(conn: sqlite3.Connection, short_id: int, force: bool = False) -> None:
     row = conn.execute(
         """
         SELECT s.post_title, s.subject, s.start_sec, s.end_sec, src.title, src.niche, src.youtube_id
@@ -1910,7 +1956,8 @@ def ensure_copy(conn: sqlite3.Connection, short_id: int) -> None:
         """,
         (short_id,),
     ).fetchone()
-    if not row or (row["post_title"] or "").strip():
+    kept_title = (row["post_title"] or "").strip() if row else ""
+    if not row or (kept_title and not force):
         return
     spoken = row["subject"] or ""
     niche = resolve_niche(row["niche"])
@@ -1932,6 +1979,8 @@ def ensure_copy(conn: sqlite3.Connection, short_id: int) -> None:
         taken_titles(conn, row["niche"], short_id),
         short_id,
     )
+    if force and kept_title and not kept_title.lower().startswith("the part about"):
+        title = kept_title
     conn.execute(
         "UPDATE shorts SET post_title = ?, post_description = ?, post_tags = ? WHERE id = ?",
         (title, description, json.dumps(tags), short_id),
@@ -2561,7 +2610,12 @@ def cmd_approve(args: argparse.Namespace) -> int:
 
 def cmd_post(args: argparse.Namespace) -> int:
     conn = connect()
-    short_id = int(args.short_id)
+    try:
+        short_id = int(args.short_id)
+    except (TypeError, ValueError):
+        args.note = "bad short id"
+        print(args.note, file=sys.stderr)
+        return 1
     row = conn.execute("SELECT * FROM shorts WHERE id = ?", (short_id,)).fetchone()
     if not row:
         print(f"unknown short {short_id}", file=sys.stderr)
@@ -2591,6 +2645,15 @@ def cmd_post(args: argparse.Namespace) -> int:
         except SystemExit as exc:
             print(exc, file=sys.stderr)
             return 1
+    lock_path = ROOT / "nango" / "place.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock = lock_path.open("a")
+    try:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        args.note = "place already running"
+        print(args.note, file=sys.stderr)
+        return 1
     placed = place_short(conn, niche, short_id, required, client, local)
     have = {
         item["platform"]
@@ -2946,7 +3009,31 @@ def place_short(
             ).fetchone()
             public = str(yt["url"] or "") if yt else ""
             if name == "youtube":
-                result = share.publish_youtube(client, cfg, path, title, description, tags, "public")
+                digest = row["sha256"] if "sha256" in row.keys() else ""
+                if not digest:
+                    digest = sha256_file(path)
+                prior = conn.execute(
+                    """
+                    SELECT p.platform_id, p.url FROM posts p
+                    JOIN shorts s ON s.id = p.short_id
+                    WHERE p.platform = 'youtube' AND s.id != ?
+                      AND s.sha256 = ? AND trim(COALESCE(s.sha256, '')) != ''
+                    LIMIT 1
+                    """,
+                    (short_id, digest),
+                ).fetchone()
+                live = None if prior else share.youtube_same_title(client, cfg, title)
+                if prior or live:
+                    result = {
+                        "id": prior["platform_id"] if prior else live.get("id"),
+                        "url": prior["url"] if prior else live.get("url"),
+                    }
+                    print(
+                        f"youtube already has short {short_id}; not uploading "
+                        f"{result.get('url') or result.get('id')}"
+                    )
+                else:
+                    result = share.publish_youtube(client, cfg, path, title, description, tags, "public")
             elif name == "tiktok":
                 caption = f"{title}\n\n{description}".strip() if description else title
                 result = share.publish_tiktok(client, cfg, path, caption[:2200])
@@ -3148,89 +3235,90 @@ def place_niche(conn: sqlite3.Connection, niche: Path, *, fill_if_low: bool = Tr
             break
     placed: list[str] = []
     summary = ""
-    if open_id:
-        placed = place_short(conn, niche, open_id, required, client, local)
+    started = 0
+    now = datetime.now(timezone.utc)
+    tz = ZoneInfo("America/Chicago")
+    day = datetime.now(tz).date()
+    today_n = 0
+    last = None
+    for row in conn.execute(
+        """
+        SELECT MIN(p.posted_at) AS first_at FROM posts p
+        JOIN shorts s ON s.id = p.short_id
+        JOIN sources src ON src.id = s.source_id
+        WHERE src.niche = ?
+        GROUP BY s.id
+        """,
+        (niche.name,),
+    ):
+        first = parse_time(row["first_at"])
+        if not first:
+            continue
+        if last is None or first > last:
+            last = first
+        if first.astimezone(tz).date() == day:
+            today_n += 1
+    if today_n >= posts_per_day:
+        summary = f"{niche.name}: {today_n} posts today; waiting for tomorrow"
+    elif last and now - last < gap:
+        summary = (
+            f"{niche.name}: last post {last.isoformat()}; waiting until {settings['gap_hours']}h "
+            f"({today_n}/{posts_per_day} today)"
+        )
+    elif pause_active(conn, niche.name):
+        summary = f"{niche.name}: YouTube pause active; not starting a new short"
+    else:
+        nxt = conn.execute(
+            """
+            SELECT s.id FROM shorts s
+            JOIN sources src ON src.id = s.source_id
+            WHERE src.niche = ? AND s.status = 'rendered'
+              AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.short_id = s.id)
+            ORDER BY CASE WHEN s.queue_pos IS NULL THEN 1 ELSE 0 END, s.queue_pos, s.id
+            LIMIT 1
+            """,
+            (niche.name,),
+        ).fetchone()
+        if not nxt:
+            waiting = conn.execute(
+                """
+                SELECT COUNT(*) FROM shorts s
+                JOIN sources src ON src.id = s.source_id
+                WHERE src.niche = ? AND s.status = 'awaiting_approval'
+                """,
+                (niche.name,),
+            ).fetchone()[0]
+            summary = (
+                f"{niche.name}: cadence open ({today_n}/{posts_per_day}); "
+                f"no rendered short waiting; awaiting_approval={waiting}"
+            )
+        else:
+            started = int(nxt["id"])
+            placed = place_short(conn, niche, started, required, client, local)
+            have = {
+                item["platform"]
+                for item in conn.execute(
+                    "SELECT platform FROM posts WHERE short_id = ?", (started,)
+                )
+            }
+            missing = [name for name in required if name not in have]
+            summary = (
+                f"{niche.name}: short {started} placed {', '.join(placed) or 'nothing'}"
+                + (f"; still needs {', '.join(missing)}" if missing else "")
+                + f"; today {today_n + (1 if placed else 0)}/{posts_per_day}"
+            )
+    if open_id and open_id != started:
+        placed += place_short(conn, niche, open_id, required, client, local)
         have = {
             item["platform"]
             for item in conn.execute("SELECT platform FROM posts WHERE short_id = ?", (open_id,))
         }
         missing = [name for name in required if name not in have]
-        if missing:
-            summary = (
-                f"{niche.name}: short {open_id} still needs {', '.join(missing)}; "
-                f"placed {', '.join(placed) or 'nothing'}"
-            )
-    if not summary:
-        now = datetime.now(timezone.utc)
-        tz = ZoneInfo("America/Chicago")
-        day = datetime.now(tz).date()
-        today_n = 0
-        last = None
-        for row in conn.execute(
-            """
-            SELECT MIN(p.posted_at) AS first_at FROM posts p
-            JOIN shorts s ON s.id = p.short_id
-            JOIN sources src ON src.id = s.source_id
-            WHERE src.niche = ?
-            GROUP BY s.id
-            """,
-            (niche.name,),
-        ):
-            first = parse_time(row["first_at"])
-            if not first:
-                continue
-            if last is None or first > last:
-                last = first
-            if first.astimezone(tz).date() == day:
-                today_n += 1
-        if today_n >= posts_per_day:
-            summary = f"{niche.name}: {today_n} posts today; waiting for tomorrow"
-        elif last and now - last < gap:
-            summary = (
-                f"{niche.name}: last post {last.isoformat()}; waiting until {settings['gap_hours']}h "
-                f"({today_n}/{posts_per_day} today)"
-            )
-        elif pause_active(conn, niche.name):
-            summary = f"{niche.name}: YouTube pause active; not starting a new short"
-        else:
-            nxt = conn.execute(
-                """
-                SELECT s.id FROM shorts s
-                JOIN sources src ON src.id = s.source_id
-                WHERE src.niche = ? AND s.status = 'rendered'
-                  AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.short_id = s.id)
-                ORDER BY CASE WHEN s.queue_pos IS NULL THEN 1 ELSE 0 END, s.queue_pos, s.id
-                LIMIT 1
-                """,
-                (niche.name,),
-            ).fetchone()
-            if not nxt:
-                waiting = conn.execute(
-                    """
-                    SELECT COUNT(*) FROM shorts s
-                    JOIN sources src ON src.id = s.source_id
-                    WHERE src.niche = ? AND s.status = 'awaiting_approval'
-                    """,
-                    (niche.name,),
-                ).fetchone()[0]
-                summary = (
-                    f"{niche.name}: cadence open ({today_n}/{posts_per_day}); "
-                    f"no rendered short waiting; awaiting_approval={waiting}"
-                )
-            else:
-                placed = place_short(conn, niche, int(nxt["id"]), required, client, local)
-                have = {
-                    item["platform"]
-                    for item in conn.execute(
-                        "SELECT platform FROM posts WHERE short_id = ?", (int(nxt["id"]),)
-                    )
-                }
-                missing = [name for name in required if name not in have]
-                summary = (
-                    f"{niche.name}: short {int(nxt['id'])} placed {', '.join(placed) or 'nothing'}"
-                    + (f"; still needs {', '.join(missing)}" if missing else "")
-                    + f"; today {today_n + (1 if placed else 0)}/{posts_per_day}"
-                )
+        summary += (
+            f"; short {open_id} still needs {', '.join(missing)}"
+            if missing
+            else f"; short {open_id} caught up"
+        )
     if fill_if_low and ready_count(conn, niche.name) < ready_min:
         if RENDER["gate"].acquire(blocking=False):
             try:
@@ -3309,16 +3397,7 @@ def cmd_hooks(args: argparse.Namespace) -> int:
     limit = max(1, int(args.n))
     saved = 0
     if not fresh:
-        oldest = conn.execute(
-            "SELECT url, slug, title, source FROM hook_clips WHERE used_at IS NOT NULL ORDER BY used_at LIMIT ?",
-            (limit,),
-        ).fetchall()
-        for row in oldest:
-            path = inbox / f"{row['slug']}.mp4"
-            if hooks.save(row["url"], path):
-                conn.execute("UPDATE hook_clips SET used_at = NULL, fetched_at = ? WHERE url = ?", (utc_now(), row["url"]))
-                saved += 1
-        notes.append(f"no new urls; refreshed {saved} already-used clips")
+        notes.append("no new urls; left used clips in place until a short's words match one")
     else:
         for item in fresh[:limit]:
             path = inbox / f"{item['slug']}.mp4"
@@ -3473,6 +3552,17 @@ def api_handle(method: str, path: str, body: dict[str, Any]) -> tuple[int, dict[
             conn.execute("UPDATE sources SET source_pos = ? WHERE id = ?", (pos, source_id))
         conn.commit()
         return 200, {"ok": True, "status": status_payload(conn)}
+    if method == "POST" and path in ("/api/sources/remove", "/api/sources/remove/"):
+        try:
+            source_id = int(body.get("source_id") or 0)
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "bad source id"}
+        row = conn.execute("SELECT id FROM sources WHERE id = ?", (source_id,)).fetchone()
+        if not row:
+            return 400, {"ok": False, "error": "unknown source"}
+        conn.execute("UPDATE sources SET status = 'source_removed' WHERE id = ?", (source_id,))
+        conn.commit()
+        return 200, {"ok": True, "status": status_payload(conn)}
     if method == "POST" and path in ("/api/copy", "/api/copy/"):
         try:
             short_id = int(body.get("short_id") or 0)
@@ -3575,10 +3665,57 @@ def api_handle(method: str, path: str, body: dict[str, Any]) -> tuple[int, dict[
         else:
             note = skool_promo.place_day(conn)
         return 200, {"ok": True, "note": note, "skool": skool_promo.payload(connect())}
+    if method == "GET" and path in ("/api/promo", "/api/promo/"):
+        return 200, promo.payload(conn)
+    if method == "POST" and path in ("/api/promo/find", "/api/promo/find/"):
+        result = promo.find(conn)
+        return 200, {**result, "promo": promo.payload(connect())}
+    if method == "POST" and path in ("/api/promo/generate", "/api/promo/generate/"):
+        try:
+            hit_id = int(body.get("id") or 0)
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "bad hit id"}
+        result = promo.generate(
+            conn,
+            hit_id,
+            bool(body.get("shuffle")),
+            str(body.get("key") or ""),
+            str(body.get("instruction") or ""),
+        )
+        fresh = promo.payload(connect())
+        if result.get("ok") is False:
+            return 400, {**result, "promo": fresh}
+        return 200, {**result, "promo": fresh}
+    if method == "POST" and path in ("/api/promo/save", "/api/promo/save/"):
+        try:
+            hit_id = int(body.get("id") or 0)
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "bad hit id"}
+        note = promo.save_hit(conn, hit_id, str(body.get("key") or ""), str(body.get("body") or ""))
+        if note:
+            return 400, {"ok": False, "error": note, "promo": promo.payload(connect())}
+        return 200, {"ok": True, "promo": promo.payload(connect())}
+    if method == "POST" and path in ("/api/promo/dismiss", "/api/promo/dismiss/"):
+        try:
+            hit_id = int(body.get("id") or 0)
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "bad hit id"}
+        note = promo.dismiss(conn, hit_id)
+        if note:
+            return 400, {"ok": False, "error": note, "promo": promo.payload(connect())}
+        return 200, {"ok": True, "promo": promo.payload(connect())}
     return 404, {"ok": False, "error": "not found"}
 
 
 class DeskHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except (ConnectionError, TimeoutError):
+            return
+
     def log_message(self, fmt: str, *args: Any) -> None:
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
@@ -3588,11 +3725,19 @@ class DeskHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
         media = re.fullmatch(r"/api/media/(\d+)", path)
-        if media:
-            self._serve_media(int(media.group(1)))
+        try:
+            if media:
+                self._serve_media(int(media.group(1)))
+                return
+            code, payload = api_handle("GET", path, {})
+            _send_json(self, code, payload)
+        except ConnectionError:
             return
-        code, payload = api_handle("GET", path, {})
-        _send_json(self, code, payload)
+        except Exception as exc:
+            try:
+                _send_json(self, 500, {"ok": False, "error": str(exc)})
+            except ConnectionError:
+                return
 
     def _serve_media(self, short_id: int) -> None:
         conn = connect()
@@ -3637,13 +3782,22 @@ class DeskHandler(BaseHTTPRequestHandler):
                 chunk = handle.read(min(1024 * 256, remaining))
                 if not chunk:
                     break
-                self.wfile.write(chunk)
+                try:
+                    self.wfile.write(chunk)
+                except ConnectionError:
+                    return
                 remaining -= len(chunk)
 
     def do_POST(self) -> None:  # noqa: N802
         body = _json_body(self)
-        code, payload = api_handle("POST", self.path.split("?", 1)[0], body)
-        _send_json(self, code, payload)
+        try:
+            code, payload = api_handle("POST", self.path.split("?", 1)[0], body)
+        except Exception as exc:
+            code, payload = 500, {"ok": False, "error": str(exc)}
+        try:
+            _send_json(self, code, payload)
+        except ConnectionError:
+            return
 
 
 def cmd_serve(_: argparse.Namespace) -> int:

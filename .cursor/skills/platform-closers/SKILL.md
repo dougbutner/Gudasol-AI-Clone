@@ -14,8 +14,8 @@ description: >-
 
 The shared description for Aquarius Academy is written by the short-titles skill:
 
-1. One or two sentences, the same open loop as the title, slightly longer.
-2. Only the densities the clip talks about, one line each. Skip the rest.
+1. One or two sentences, the same subject as the title, slightly longer. Speech to the viewer. It does not mention the title, the clip, or the edit.
+2. Only the densities the spoken words talk about, one line each. Skip the rest.
 3. One line from `END_CARD_LINES` in `tools/make_shorts.py`.
 4. This line, exactly:
 
@@ -24,6 +24,8 @@ Skool of Consciousness 🗄 https://aquarius.academy
 ```
 
 That mark is U+1F5C4. The code constant is `ACADEMY_CLOSE` in `tools/post_copy.py`.
+
+The shared body is speech to the viewer. Before posting, drop a line that talks about the clip, the title, or the edit ("the clip says", "the title leaves open", "this video", "this short", "this clip"). Keep the lines that say the teaching. The call to action, the academy line, the YouTube subscribe line, and the source link stay when the title is rewritten. A failed title does not remove them.
 
 ## What each platform receives
 

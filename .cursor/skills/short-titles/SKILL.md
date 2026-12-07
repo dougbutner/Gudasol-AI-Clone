@@ -8,7 +8,7 @@ description: >-
 
 # Short titles
 
-`tools/post_copy.py` sends this file to Gemini through the local `agy` CLI (Google sign-in, not an API key). The model is `gemini-3.5-flash-lite` (cheap; the janitor `GEMINI_MODEL` is left for other jobs). The model returns one title and one description. Tags come from `data/tag-bank.txt`, not from the model.
+`tools/post_copy.py` sends this file, and for Aquarius Academy the Douglas voice skill with the rap section cut off, to Gemini through the local `agy` CLI (Google sign-in, not an API key). The model is `gemini-4-hydrogen`, then `gemini-4-carbon`, `gemini-4-neon`, and `gemini-4-argon` if that one does not answer. The model returns one title, one description, and a few tags. Most tags are this channel's own, from `data/tag-bank.txt`.
 
 These are pattern notes from other channels and from title research. Do not copy their sentences, claims, or niche (business, money, hustle).
 
@@ -41,18 +41,40 @@ Write in this shape. Do not reuse these lines.
 - What happens when you stop naming it stress
 - A secret the class only says once
 
+## Tags
+
+Most of the list is already ours. `data/tag-bank.txt` holds them under `# ours` for the niche. For Aquarius Academy those are the tags on this channel's own videos that drew views: universal consciousness, the densities, grids, the law of one, chi, prana, lightwork, life purpose. The code puts that set on first.
+
+Add four to eight more tags in the JSON, only words this spoken passage actually uses. A tag of two or more words has to appear as that phrase in the spoken words. They sit alongside the description. Do not add a celebrity, another teacher's name, a trend, or a tag from a different niche. Do not repeat a tag already in the ours list.
+
 ## Description
 
-For every niche except Aquarius Academy: two or three sentences. Restate the open loop in plain speech, then one line on what the clip actually shows. No hashtag dump. No disclaimer. `ceo.py` appends the source link and the niche disclaimer on YouTube.
+Write to the viewer. Say the teaching in plain speech. The description is not a note about the video, the edit, the title, or what was left unfinished.
 
-For Aquarius Academy, the description is the shared body. Platform endings are added later. Follow `.cursor/skills/platform-closers/SKILL.md`. Do not write the call to action, the academy link, the subscribe line, the source link, or the disclaimer.
+Never write any of these, or a sentence that means the same thing:
+
+- the clip says
+- the title leaves open
+- the part about
+- this video, this short, this clip
+- the clip stops
+
+The unfinished piece stays inside the wording. The sentence names the subject and does not give the method, the answer, or the turn. It does not mention the title.
+
+For every niche except Aquarius Academy: two or three sentences in that voice, then one line on what is shown. No hashtag dump. No disclaimer. `ceo.py` appends the source link and the niche disclaimer on YouTube.
+
+For Aquarius Academy, write in later Douglas: name the term, give the mechanism, stay warm, no altar call, no early-Purple sermon, no rap. The description is the shared body. Platform endings are added later. Follow `.cursor/skills/platform-closers/SKILL.md`. Do not write the call to action, the academy link, the subscribe line, the source link, or the disclaimer.
 
 Shape:
 
-1. One or two sentences that open the same way the title does, slightly longer. The viewer can tell the subject. One piece stays unfinished. No sales pitch.
-2. A blank line, then only the densities this clip actually talks about. One line each. Use these names, and skip every density the spoken words do not touch. Do not list the rest. Do not write that the clip stops before a density. The sentence stays on the same line as the name. A name with no sentence is a miss.
+1. One or two sentences a viewer can read on their own. Same subject as the title, slightly longer. No sales pitch. No sentence about how the title or the clip works.
+2. A blank line, then only the densities the spoken words talk about. One line each. Use these names, and skip every density the spoken words do not touch. Do not list the rest. Do not write that the lesson stops before a density. The sentence stays on the same line as the name. A name with no sentence is a miss.
 
-Write each kept density as `Density N — Name. One sentence from these spoken words.` The sentence has to use a fact this clip says. Do not borrow a sentence from anywhere else. Do not write "the clip stops." This is the short form of the janitor density map: same names, only the densities in the clip.
+Write each kept density as `Density N — Name. One sentence from these spoken words.` The sentence has to use a fact these spoken words say. Do not borrow a sentence from anywhere else. This is the short form of the janitor density map: same names, only the densities in the spoken words.
+
+## When the title is rejected
+
+Write a different title from the spoken idea. Do not paste the opening words of the transcript after "The part about". A rejected or empty title does not replace the description. If the description is already speech to the viewer, keep it, including every link that was already added. Only a description that talks about the clip or the title is thrown out. The replacement is the spoken sentence itself, not a note that the clip finishes the title.
 
 ## Titles already used
 
@@ -60,4 +82,4 @@ The user message lists titles already on the queue or already posted. Do not rep
 
 ## Output
 
-JSON only: `{"title":"...","description":"..."}`.
+JSON only: `{"title":"...","description":"...","tags":["..."]}`.

@@ -1,5 +1,6 @@
-import { spawn } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { createReadStream, existsSync, statSync } from "node:fs"
+import http from "node:http"
 import { connect } from "node:net"
 import { extname, join, normalize, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -49,6 +50,7 @@ export default defineConfig({
       "/api": {
         target: "http://127.0.0.1:8765",
         changeOrigin: true,
+        agent: new http.Agent({ keepAlive: false }),
       },
     },
   },
@@ -56,27 +58,62 @@ export default defineConfig({
     brandStatic(),
     {
       name: "ceo-api",
-      configureServer() {
-        connect({ host: "127.0.0.1", port: 8765 }, function () {
-          this.end()
-        }).on("error", () => {
-          if (globalThis.ceoApi && globalThis.ceoApi.exitCode == null) return
-          const child = spawn(
-            process.env.CEO_PYTHON ||
-              (existsSync("/Users/fresh/miniforge3/x86/bin/python3")
-                ? "/Users/fresh/miniforge3/x86/bin/python3"
-                : "python3"),
-            ["-u", resolve(root, "../tools/ceo.py"), "serve"],
-            {
-              cwd: resolve(root, ".."),
-              stdio: "inherit",
-            },
-          )
-          globalThis.ceoApi = child
-          process.on("exit", () => {
-            if (child.exitCode == null) child.kill()
+      async configureServer() {
+        if (globalThis.ceoApi && globalThis.ceoApi.exitCode == null) return
+        const up = () =>
+          new Promise((resolve) => {
+            const socket = connect({ host: "127.0.0.1", port: 8765 }, () => {
+              socket.end()
+              resolve(true)
+            })
+            socket.on("error", () => resolve(false))
           })
+        try {
+          const listed = execFileSync("lsof", ["-nP", "-t", "-iTCP:8765", "-sTCP:LISTEN"], {
+            encoding: "utf8",
+          }).trim()
+          for (const pid of listed.split("\n").filter(Boolean)) {
+            let cmd = ""
+            try {
+              cmd = execFileSync("ps", ["-p", pid, "-o", "command="], { encoding: "utf8" })
+            } catch {
+              continue
+            }
+            if (cmd.includes("ceo.py") && cmd.includes("serve")) process.kill(Number(pid), "SIGTERM")
+          }
+        } catch {
+          /* nothing is listening */
+        }
+        for (let i = 0; i < 30 && (await up()); i++) {
+          await new Promise((r) => setTimeout(r, 50))
+        }
+        if (await up()) return
+        const child = spawn(
+          process.env.CEO_PYTHON ||
+            (existsSync("/Users/fresh/miniforge3/x86/bin/python3")
+              ? "/Users/fresh/miniforge3/x86/bin/python3"
+              : "python3"),
+          ["-u", resolve(root, "../tools/ceo.py"), "serve"],
+          {
+            cwd: resolve(root, ".."),
+            stdio: "inherit",
+          },
+        )
+        globalThis.ceoApi = child
+        child.on("exit", () => {
+          if (globalThis.ceoApi === child) globalThis.ceoApi = null
         })
+        if (!globalThis.ceoApiStop) {
+          globalThis.ceoApiStop = true
+          process.on("exit", () => {
+            if (globalThis.ceoApi && globalThis.ceoApi.exitCode == null) globalThis.ceoApi.kill()
+          })
+        }
+        for (let i = 0; i < 50; i++) {
+          if (await up()) return
+          if (child.exitCode != null) return
+          await new Promise((r) => setTimeout(r, 100))
+        }
       },
     },
   ],

@@ -2238,7 +2238,7 @@ def composite_top(
             "clip": None,
         }
     hooked = work / "hooked.mp4"
-    hooks.burn(
+    opened = hooks.burn(
         picture, hooked,
         hooks.paint(
             hook["words"], hook["style"], hook["shape"], int(hook["emphasis"]),
@@ -2261,11 +2261,11 @@ def composite_top(
     if logo_file and "AA-Logo" in logo_file.name and duration > 1.5:
         card = make_end_card(work, duration, start, logo_file, plan, layout)
     band = (0, MAIN_BOTTOM_TOP) if layout == "main-bottom" else None
-    if hook and hook.get("kind") == "viral":
+    if hook and hook.get("kind") == "viral" and opened:
         cues = [
-            {**c, "start": max(float(c["start"]), start + hooks.HOLD)}
+            {**c, "start": max(float(c["start"]), start + opened)}
             for c in cues
-            if float(c["end"]) > start + hooks.HOLD
+            if float(c["end"]) > start + opened
         ]
     if card:
         cut = end - card[1]

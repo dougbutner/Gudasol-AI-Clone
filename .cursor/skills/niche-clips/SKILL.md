@@ -30,11 +30,11 @@ python3 tools/ceo.py skool-place
 python3 tools/ceo.py serve
 ```
 
-Skool lesson speeches are separate from shorts. The desk `#skool` page lists published janitor courses, generates reviewable drafts (`tools/skool_promo.py` + `.cursor/skills/skool-articles/SKILL.md`), and posts one ready piece per Chicago day through `skool-place` after the shorts `place` in `tools/ceo-place.sh`.
+Skool lesson speeches are separate from shorts. The desk `#skool` page lists published janitor courses, generates reviewable drafts (`tools/skool_promo.py` + `.cursor/skills/skool-articles/SKILL.md`), and posts one ready piece per Chicago day through `skool-place` after the shorts `place` in `tools/ceo-place.sh`. The desk `#promo` page is separate from that poster: it finds recent posts on Reddit, Medium, Hive, and YouTube and drafts comments you copy (`tools/promo.py` + `.cursor/skills/promo-comments/SKILL.md`). It does not post.
 
-`run` / `fill` scout and cut into a ready buffer (`ready_min`, default 10). They do not upload. `fill --all` cuts until the buffer is full. The desk can render one, render a chosen count, or render one source out of order. `approve` only marks a short `rendered`. `place` is the poster (LaunchAgent every 30 minutes, or manual). If an open short is missing a destination that can publish, it retries those destinations and does not start another short. Otherwise it posts the next `rendered` short (top of `queue_pos`) when Chicago time is at least `gap_hours` after the last short’s first post and fewer than `posts_per_day` shorts have started today. When a niche is under `ready_min`, `place` cuts one more short after the post attempt. `post <id>` uploads that short immediately, ignoring the clock. `post <id> --platform <name>` retries one destination. On the desk, Past opens a posted short into the same card, and an orange platform chip retries only that platform. One short counts as one post no matter how many apps it reaches. A row is written to `posts` only after that app accepts it. Last publish errors live in `post_errors` (no tokens). The destination list for a niche lives in `destinations` (seeded for every niche, including Gudasol). Snapchat and Threads stay on the list until a publisher exists. Reddit posts into the subreddit named in that niche's connections.json. YouTube uses the YouTube connection in `<niche>/connections.json` through Nango. Each niche’s `.env` `NANGO_API_KEY` wins over the repo-root key. `<niche>/connections.json` wins over `nango/connections.json`. The desk is `ceo-desk/` (Vite). `npm run dev` there also starts `python3 tools/ceo.py serve` on `127.0.0.1:8765` when that port is free. A playlist URL (`list=`) expands to every video and is stored in source order (`source_pos`); the file downloads when that video is rendered. A queued source is cut until it reaches `shorts_max` (default 3, from `queue-add --max` or a number after that URL on the desk), then the next source in `source_pos`. The 🎬 row is the one Render one will cut. Each new short is pinned to `queue_pos` 0 so it is the next one posted. `place` posts in `queue_pos` order. `GET /api/render` is the live render percent while a fill is running.
+`run` / `fill` scout and cut into a ready buffer (`ready_min`, default 10). They do not upload. `fill --all` cuts until the buffer is full. The desk can render one, render a chosen count, or render one source out of order. `approve` only marks a short `rendered`. `place` is the poster (LaunchAgent every 30 minutes, or manual). If an open short is missing a destination that can publish, every place check retries the oldest one, including on a check that also starts a new short. It still posts the next `rendered` short (top of `queue_pos`) when Chicago time is at least `gap_hours` after the last short’s first post and fewer than `posts_per_day` shorts have started today. When a niche is under `ready_min`, `place` cuts one more short after the post attempt. `post <id>` uploads that short immediately, ignoring the clock. `post <id> --platform <name>` retries one destination. On the desk, Past opens a posted short into the same card, and an orange platform chip retries only that platform. One short counts as one post no matter how many apps it reaches. A row is written to `posts` only after that app accepts it. Last publish errors live in `post_errors` (no tokens). The destination list for a niche lives in `destinations` (seeded for every niche, including Gudasol). Snapchat and Threads stay on the list until a publisher exists. Reddit posts into the subreddit named in that niche's connections.json. YouTube uses the YouTube connection in `<niche>/connections.json` through Nango. Each niche’s `.env` `NANGO_API_KEY` wins over the repo-root key. `<niche>/connections.json` wins over `nango/connections.json`. The desk is `ceo-desk/` (Vite). `npm run dev` there also starts `python3 tools/ceo.py serve` on `127.0.0.1:8765` when that port is free. A playlist URL (`list=`) expands to every video and is stored in source order (`source_pos`); the file downloads when that video is rendered. A queued source is cut until it reaches `shorts_max` (default 3, from `queue-add --max` or a number after that URL on the desk), then the next source in `source_pos`. The 🎬 row is the one Render one will cut. Each new short is pinned to `queue_pos` 0 so it is the next one posted. `place` posts in `queue_pos` order. A short that is still missing a destination is retried on every place check, oldest first, and does not hold the next rendered short past the gap. The same check may post that retry and a new short. `GET /api/render` is the live render percent while a fill is running.
 
-Titles and descriptions are written before a short is posted (`shorts.post_title`, `post_description`, `post_tags`). The writer is `tools/post_copy.py`: Gemini through the local `agy` CLI, using the short-titles skill, plus tags picked from `data/tag-bank.txt` (a standing core set, then the rest of the bank that fits YouTube’s 500-character cap). A title that matches another queued or already posted title in that niche, ignoring case, is rejected and written again. The desk save does the same check. Follow `.cursor/skills/short-titles/SKILL.md` when a title is written by hand. Aquarius Academy descriptions name only the densities the clip talks about, then a call to action and the academy link. Each platform gets its own ending from `.cursor/skills/platform-closers/SKILL.md`. YouTube is the only place that adds `Subscribe ⚕️` and the channel subscribe link.
+Titles and descriptions are written before a short is posted (`shorts.post_title`, `post_description`, `post_tags`). The writer is `tools/post_copy.py`: Gemini `gemini-4-hydrogen` through the local `agy` CLI, using the short-titles skill and, for Aquarius Academy, the Douglas voice skill. Most tags are that niche's own set in `data/tag-bank.txt`; the model adds a few from the spoken words. YouTube is not uploaded when this file's hash, or this exact title, is already on the channel. A title that matches another queued or already posted title in that niche, ignoring case, is rejected and written again. The desk save does the same check. Follow `.cursor/skills/short-titles/SKILL.md` when a title is written by hand. Aquarius Academy descriptions name only the densities the clip talks about, then a call to action and the academy link. Each platform gets its own ending from `.cursor/skills/platform-closers/SKILL.md`. YouTube is the only place that adds `Subscribe ⚕️` and the channel subscribe link.
 
 Do not invent a second pipeline. Call `tools/ceo.py`.
 
@@ -88,19 +88,37 @@ Never retire `none`.
 
 ## Hooks
 
-Every short opens with a hook of about two seconds. The letters are Bebas
-Neue, big, and stacked close enough to read as one caption. They ease in
-(a short scale and fade, no bounce) and then hold. Three kinds:
+Every short opens with a hook. The letters are Bebas Neue, big, and stacked
+close enough to read as one caption. They ease in (a short scale and fade, no
+bounce) and then hold. Three kinds:
 
 - `cloud` — his content words, one line each, the main word a little larger.
+  About two seconds.
 - `ask` — a short question or a choice (`WHAT IS`, `IMAGINE`, `FEEL`,
   `CHOOSE … OR`, `TEACH … BACK`, `WHERE DOES … LIVE`). If he already opens
-  with a question, those words are used.
-- `viral` — a muted clip at full frame for two seconds, with the same big
-  `THIS IS …` line. The line fades out from 1.5s over half a second. The
-  corner logo fades in at 1 second and stays until the end card. The class
-  audio is the only audio. If no clip can be fetched, the short uses `ask`
-  instead.
+  with a question, those words are used. About two seconds.
+- `viral` — a muted clip at full frame that shows something the spoken words
+  actually say. It plays from the first frame to the last frame of that file.
+  It is not cut to two seconds, and the last frame is not frozen to fill two
+  seconds. The lesson picture and the gold captions begin when the clip ends.
+  The `THIS IS …` line may fade while the clip is still playing. The line does
+  not end the clip. On a file shorter than two seconds, the line ends with the
+  clip. The corner logo fades in at 1 second and stays until the end card.
+  The class audio is the only audio.
+
+A viral clip has to share a content word with this short (the same words
+`cloud` would keep: title and slug, not a stop word). The next unused file is
+not a match. A file that shares no content word is not used. A file shorter
+than 0.4 seconds or longer than 8 seconds is not an opening hook; skip it and
+keep searching. If nothing related is playable, the short uses `ask` instead,
+or `cloud` when `ask` is retired.
+
+Search every live library, then search further by those content words. Do not
+stop at the three hook libraries already wired. A source counts when a fetch
+returns a playable video file and a title that can be matched to the spoken
+words. A page with no file is a miss. When a short is cut, search the extra
+libraries below by that short's content words before reusing an old clip.
+Reuse an old clip only when its title still matches this short.
 
 The callout look is one of six editor styles: `stroke`, `pill`, `invert`,
 `marker`, `neon`, `shadow`. `run` rotates the least-posted kind and style.
@@ -129,13 +147,18 @@ python3 tools/ceo.py hooks --n 8
 `hook_clips`, and writes them to `data/hooks/` (gitignored). A short deletes
 its clip after the file is burned. The row stays, with `used_at` set, so the
 same url is not treated as new. When the live list has nothing new, `hooks`
-refreshes the oldest used clips. Skip titles that name a baby, a child, an
+does not refresh an unrelated clip. A later short may reuse a used clip only
+when that title matches its spoken words. Skip titles that name a baby, a child, an
 injury, vomit, or blood.
 
 Libraries that serve a file: AISEO `download?clip=0` through `230`,
 viralhookmaster `/hooks/{slug}.mp4`, and the HighConvert shopify mp4s.
+Search by the spoken content words on Mixkit
+`/free-stock-video/{word}/` (`{id}-720.mp4`, title from the image alt) and
+Coverr `/s?q={word}` (title from the file slug, `360p.mp4`).
 `goviralhooks.com/library` returned HTTP 500. `viralhooks.org/tools/video-editor`
-is an editor page with no clip files.
+is an editor page with no clip files. `viralhooks.io` returned no files.
+Add another library only after a fetch returns a playable file and a title.
 
 ## Guardrails
 

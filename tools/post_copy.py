@@ -19,13 +19,14 @@ BANK = ROOT / "data" / "tag-bank.txt"
 TAG_BUDGET = 480
 
 
-def load_bank() -> tuple[dict[str, list[str]], list[str]]:
+def load_bank() -> tuple[dict[str, list[str]], dict[str, list[str]], list[str]]:
     always: dict[str, list[str]] = {}
+    ours: dict[str, list[str]] = {}
     bank: list[str] = []
     section = ""
     niche = ""
     if not BANK.is_file():
-        return always, bank
+        return always, ours, bank
     for raw in BANK.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line:
@@ -35,14 +36,22 @@ def load_bank() -> tuple[dict[str, list[str]], list[str]]:
             niche = line[len("# always ") :].strip()
             always.setdefault(niche, [])
             continue
+        if line.startswith("# ours "):
+            section = "ours"
+            niche = line[len("# ours ") :].strip()
+            ours.setdefault(niche, [])
+            continue
         if line.startswith("#"):
             section = "bank"
+            niche = ""
             continue
         if section == "always" and niche:
             always[niche].append(line)
+        elif section == "ours" and niche:
+            ours[niche].append(line)
         else:
             bank.append(line)
-    return always, bank
+    return always, ours, bank
 
 
 def _tag_cost(tags: list[str]) -> int:
@@ -54,32 +63,68 @@ def _tag_cost(tags: list[str]) -> int:
     return total
 
 
-def pick_tags(niche: str, subject: str) -> list[str]:
-    always, bank = load_bank()
+def pick_tags(niche: str, subject: str, generated: list[str] | None = None) -> list[str]:
+    always, ours, bank = load_bank()
     chosen: list[str] = []
     seen: set[str] = set()
-    for tag in always.get(niche, always.get("Aquarius Academy", ["shorts"])):
-        key = tag.lower()
-        if key in seen:
-            continue
+
+    def add(tag: str) -> bool:
+        text = re.sub(r"\s+", " ", (tag or "").strip())
+        key = text.lower()
+        if not text or key in seen or len(text) > 40:
+            return False
+        trial = chosen + [text]
+        if _tag_cost(trial) > TAG_BUDGET:
+            return False
         seen.add(key)
-        chosen.append(tag)
+        chosen.append(text)
+        return True
+
+    for tag in always.get(niche, always.get("Aquarius Academy", ["shorts"])):
+        add(tag)
     words = {w for w in re.findall(r"[a-z0-9]{4,}", (subject or "").lower())}
+    owned = list(ours.get(niche, []))
+    owned.sort(
+        key=lambda tag: (
+            -len(set(re.findall(r"[a-z0-9]{4,}", tag.lower())) & words),
+            tag.lower(),
+        )
+    )
+    for tag in owned:
+        add(tag)
+    spoken = set(re.findall(r"[a-z0-9']{3,}", (subject or "").lower()))
+    spoken_text = re.sub(r"\s+", " ", (subject or "").lower())
+    extra = 0
+    for tag in generated or []:
+        if extra >= 8:
+            break
+        text = re.sub(r"\s+", " ", str(tag).strip().lower())
+        bits = re.findall(r"[a-z0-9']{3,}", text)
+        if not bits or any(bit not in spoken for bit in bits):
+            continue
+        if len(bits) >= 2 and text not in spoken_text:
+            continue
+        if add(str(tag)):
+            extra += 1
     ranked: list[tuple[int, str]] = []
     for tag in bank:
         if tag.lower() in seen:
             continue
         bits = set(re.findall(r"[a-z0-9]{4,}", tag.lower()))
-        ranked.append((len(bits & words), tag))
+        score = len(bits & words)
+        if score:
+            ranked.append((score, tag))
     ranked.sort(key=lambda item: (-item[0], item[1].lower()))
+    added = 0
     for _score, tag in ranked:
-        trial = chosen + [tag]
-        if _tag_cost(trial) > TAG_BUDGET:
-            continue
-        chosen.append(tag)
-        seen.add(tag.lower())
-        if len(chosen) >= 28:
+        if added >= 4:
             break
+        text = re.sub(r"\s+", " ", tag.strip().lower())
+        bits = re.findall(r"[a-z0-9']{3,}", text)
+        if len(bits) >= 2 and text not in spoken_text:
+            continue
+        if add(tag):
+            added += 1
     return chosen
 
 
@@ -89,18 +134,20 @@ def title_key(title: str) -> str:
 
 def _fallback(subject: str) -> tuple[str, str]:
     words = re.sub(r"\s+", " ", subject or "").strip()
-    clip = " ".join(words.split()[:8]).strip(" .,")
-    clip = re.sub(r"^(what|why|how)\b", "", clip, flags=re.I).strip()
-    if not clip:
-        title = "The part they leave out"
-    else:
-        title = f"The part about {clip}"
-    if len(title) > 80:
-        title = title[:77].rstrip() + "..."
-    description = (
-        f"{title}. The clip says the rest, including the part the title leaves open."
+    clip = " ".join(
+        w for w in re.findall(r"[A-Za-z0-9']+", words)
+        if w.lower() not in {"a", "an", "the", "so", "we", "our", "and", "or", "to", "of"}
     )
-    return title, description
+    clip = " ".join(clip.split()[:6]).strip(" .,")
+    title = (clip[:1].upper() + clip[1:]) if clip else "What this class says once"
+    if len(title) > 70:
+        title = title[:67].rstrip() + "..."
+    description = re.split(r"(?<=[.?!])\s+", words, maxsplit=1)[0].strip()
+    if len(description) > 240:
+        description = description[:237].rstrip() + "..."
+    if description and description[-1] not in ".?!":
+        description += "."
+    return title, description or f"{title}."
 
 
 SUBSCRIBE = (
@@ -115,12 +162,13 @@ def _ask(
     source_title: str,
     taken: list[str] | None = None,
     rejected: str = "",
-) -> tuple[str, str]:
+) -> tuple[str, str, list[str]]:
     if not SKILL.is_file():
-        return "", ""
-    # Cheap flash writer. The janitor GEMINI_MODEL is for other jobs.
-    model = "gemini-3.5-flash-lite"
+        return "", "", []
     skill = SKILL.read_text(encoding="utf-8")
+    voice = Path.home() / ".cursor" / "skills" / "my-voice-douglas-gudasol" / "SKILL.md"
+    if niche == "Aquarius Academy" and voice.is_file():
+        skill = skill + "\n\n" + voice.read_text(encoding="utf-8").split("INTERNAL ONLY", 1)[0]
     used = ""
     if taken:
         used = "Titles already used. Do not repeat any of them:\n" + "\n".join(
@@ -147,24 +195,25 @@ def _ask(
         f"{names}"
     )
     text = ""
-    for _try in range(2):
+    for model in ("gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon", "gemini-4-argon"):
         try:
-            text = ask(skill, user, model, timeout=45)
-            break
+            text = ask(skill, user, model, timeout=120)
         except Exception:
             text = ""
+        if text:
+            break
     if not text:
-        return "", ""
+        return "", "", []
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
         match = re.search(r"\{.*\}", text, re.S)
         if not match:
-            return "", ""
+            return "", "", []
         try:
             data = json.loads(match.group(0))
         except json.JSONDecodeError:
-            return "", ""
+            return "", "", []
     title = re.sub(r"\s+", " ", str(data.get("title") or "")).strip().strip('"')
     raw = str(data.get("description") or "").strip()
     if niche == "Aquarius Academy":
@@ -184,7 +233,9 @@ def _ask(
         description = re.sub(r"\s+", " ", raw).strip()
     if len(title) > 90:
         title = title[:87].rstrip() + "..."
-    return title, description
+    raw_tags = data.get("tags") if isinstance(data, dict) else None
+    tags = [str(tag).strip() for tag in raw_tags if str(tag).strip()] if isinstance(raw_tags, list) else []
+    return title, description, tags
 
 
 def write_copy(
@@ -196,16 +247,23 @@ def write_copy(
 ) -> tuple[str, str, list[str]]:
     used = [item.strip() for item in (taken or []) if str(item).strip()]
     keys = {title_key(item) for item in used}
-    title, description = _ask(niche, subject, source_title, used)
+    title, description, generated = _ask(niche, subject, source_title, used)
     if title and title_key(title) in keys:
-        title, description = _ask(niche, subject, source_title, used, title)
+        title, description, generated = _ask(niche, subject, source_title, used, title)
     if not title or title_key(title) in keys:
+        held = description
         title, description = _fallback(subject or source_title)
         stem = title
         n = 2
         while title_key(title) in keys and n < 30:
             title = f"{stem} {n}"
             n += 1
+        if held.strip():
+            description = held
+    description = "\n".join(
+        line for line in description.splitlines()
+        if not re.search(r"the clip says|the title leaves|this (video|short|clip)\b", line, re.I)
+    ).strip() or _fallback(subject or source_title)[1]
     if niche == "Aquarius Academy":
         kept: list[str] = []
         for line in description.splitlines():
@@ -271,7 +329,7 @@ def write_copy(
 
         cta = make_shorts.END_CARD_LINES[int(short_id) % len(make_shorts.END_CARD_LINES)].strip()
         description = f"{description}\n\n{cta}\n{ACADEMY_CLOSE}\n\n{SUBSCRIBE}".strip()
-    tags = pick_tags(niche, f"{subject}\n{source_title}\n{title}")
+    tags = pick_tags(niche, f"{subject}\n{source_title}\n{title}", generated)
     return title, description, tags
 
 
@@ -284,7 +342,10 @@ def fit(
     disclaimer: str,
 ) -> str:
     """Platform caption. YouTube keeps the source line. Aquarius Academy adds Subscribe there only."""
-    text = (body or "").strip()
+    text = "\n".join(
+        line for line in (body or "").splitlines()
+        if not re.search(r"the clip says|the title leaves|this (video|short|clip)\b", line, re.I)
+    ).strip()
     if niche == "Aquarius Academy":
         kept: list[str] = []
         for line in text.splitlines():
