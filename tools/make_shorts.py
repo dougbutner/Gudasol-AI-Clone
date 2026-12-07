@@ -554,13 +554,21 @@ CUTAWAY_BAND = 640
 SACRED_MIN_OVER = 1.08
 SACRED_EXPAND = 1.20
 ART_FPS = 12
-ART_SLOT = 15.0
 ART_CHANCE = 0.30
 GLITCH_SECS = 0.5
 SYMBOL_SECS = 0.8
 # Per short: chance the sacred-geometry symbols from the music videos pop in at random times.
 SYMBOL_VIDEO_CHANCE = 0.45
-COLOR_FX = ("kaleido", "prism", "wedges", "hue")
+COLOR_FX = ("kaleido", "prism", "wedges", "hue", "rings", "mirror")
+NATURE_DIR = ROOT / "data" / "nature"
+NATURE_WORDS = {
+    "water": ("water", "ocean", "sea", "river", "rain", "wave", "lake", "flow", "stream", "flowing"),
+    "leaf": ("tree", "leaf", "leaves", "forest", "plant", "wood", "garden", "root", "nature"),
+    "stone": ("stone", "rock", "mountain", "earth", "crystal", "ground", "sand"),
+    "sky": ("sky", "cloud", "star", "wind", "air", "moon", "breath"),
+    "fire": ("fire", "flame", "burn", "heat", "sun"),
+    "flower": ("flower", "rose", "bloom", "petal"),
+}
 
 
 @dataclass
@@ -721,7 +729,43 @@ def pick_art_stack(seed: str) -> tuple[Path | None, Path | None]:
     return fractal, None
 
 
-def _cover_rgb(src: Path, tw: int, th: int) -> Image.Image:
+def _solid_focus(src: Path) -> tuple[float, float]:
+    """Point the kaleidoscope hub sits on. Keep the middle when it is already filled."""
+    import numpy as np
+
+    im = Image.open(src).convert("RGB")
+    im.thumbnail((220, 220))
+    arr = np.asarray(im)
+    h, w = arr.shape[:2]
+    r = max(4, int(min(h, w) * 0.045))
+
+    def at(y: int, x: int) -> tuple[float, float]:
+        y0, y1 = max(0, y - r), min(h, y + r + 1)
+        x0, x1 = max(0, x - r), min(w, x + r + 1)
+        yy, xx = np.mgrid[y0:y1, x0:x1]
+        lum = arr[y0:y1, x0:x1][(yy - y) ** 2 + (xx - x) ** 2 <= r * r].mean(axis=1)
+        return float((lum > 30).mean()), float(lum.mean())
+
+    cy, cx = (h - 1) / 2, (w - 1) / 2
+    solid, mean = at(int(cy), int(cx))
+    if solid >= 0.45 and mean >= 40:
+        return 0.5, 0.5
+    best = None
+    for y in range(int(h * 0.18), int(h * 0.82), 3):
+        for x in range(int(w * 0.18), int(w * 0.82), 3):
+            solid_i, mean_i = at(y, x)
+            if solid_i < 0.5:
+                continue
+            dist = ((x - cx) / w) ** 2 + ((y - cy) / h) ** 2
+            rank = solid_i * (mean_i / 255) - 0.45 * dist
+            if best is None or rank > best[0]:
+                best = (rank, x / max(1, w - 1), y / max(1, h - 1))
+    if best is None:
+        return 0.5, 0.5
+    return best[1], best[2]
+
+
+def _cover_rgb(src: Path, tw: int, th: int, focus: tuple[float, float] | None = None) -> Image.Image:
     im = Image.open(src)
     if im.mode in {"RGBA", "LA", "P"}:
         rgba = im.convert("RGBA")
@@ -738,11 +782,22 @@ def _cover_rgb(src: Path, tw: int, th: int) -> Image.Image:
             (max(2, int(im.width * shrink) // 2 * 2), max(2, int(im.height * shrink) // 2 * 2)),
             Image.Resampling.LANCZOS,
         )
+    fx, fy = focus or (0.5, 0.5)
+    fx = min(0.96, max(0.04, fx))
+    fy = min(0.96, max(0.04, fy))
     scale = max(tw / im.width, th / im.height)
+    # Zoom until the chosen point can sit at the frame center.
+    scale = max(
+        scale,
+        tw / (2 * min(fx, 1 - fx) * im.width),
+        th / (2 * min(fy, 1 - fy) * im.height),
+    )
+    scale = min(scale, max(tw / im.width, th / im.height) * 2.4)
     nw, nh = max(tw, int(im.width * scale)), max(th, int(im.height * scale))
     im = im.resize((nw, nh), Image.Resampling.LANCZOS)
-    left = max(0, (nw - tw) // 2)
-    top = max(0, (nh - th) // 2)
+    cx, cy = fx * (nw - 1), fy * (nh - 1)
+    left = max(0, min(nw - tw, int(round(cx - tw / 2))))
+    top = max(0, min(nh - th, int(round(cy - th / 2))))
     return im.crop((left, top, left + tw, top + th))
 
 
@@ -885,6 +940,26 @@ def _wedges(rgb, t: float):
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
+def _rings(rgb, t: float):
+    import numpy as np
+
+    h, w = rgb.shape[:2]
+    yy, xx = np.mgrid[0:h, 0:w]
+    rad = np.hypot(yy - h / 2.0, xx - w / 2.0)
+    wave = np.sin(rad / 18.0 - t * 3.0).astype(np.float32) * 0.5 + 0.5
+    out = rgb.astype(np.float32) * (0.72 + 0.28 * wave[..., None])
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def _mirror(rgb):
+    import numpy as np
+
+    half = rgb.shape[1] // 2
+    out = rgb.copy()
+    out[:, half : half + half] = rgb[:, :half][:, ::-1]
+    return out
+
+
 def _apply_edge(rgb, name: str, t: float):
     """Cut a thin top and bottom fringe with one shared edge shape."""
     import numpy as np
@@ -920,6 +995,10 @@ def _hold_fx(rgb, name: str, t: float, t0: float):
         return _prism(rgb, 8 + int((t - t0) * 6) % 24)
     if name == "wedges":
         return _wedges(rgb, t)
+    if name == "rings":
+        return _rings(rgb, t)
+    if name == "mirror":
+        return _mirror(rgb)
     return _hue_rotate(rgb, (t - t0) * 36)
 
 
@@ -975,31 +1054,111 @@ def _over(base, rgba, opacity: float = 1.0):
     ).astype(np.uint8)
 
 
-def _art_plan(seed: str, duration: float) -> tuple[list[dict], list[float], bool]:
-    """Per short, shuffle the music-video edge shapes. Each 15s uses the next one.
+def _art_plan(
+    seed: str,
+    duration: float,
+    cues: list[dict] | None = None,
+    prefer: Path | None = None,
+) -> tuple[list[dict], list[float], bool]:
+    """Caption beats. Each beat stacks two full-frame effects plus an edge.
 
-    Separately, 30% of slots also take a color effect for the full 15s, and 30%
-    flash a 0.5s glitch symbol.
+    The next beat keeps one of the fractal, the effect pair, or the edge, and
+    swaps the other two, so one look holds for that short stretch. A nature
+    still joins when the words name water, leaf, stone, sky, fire, or flower.
     """
     rng = random.Random(seed)
     order = edges.shuffle(seed)
+    fractals = list_fractal_art()
+    def theme(text: str) -> str | None:
+        for tok in (_norm_token(w) for w in text.split()):
+            if not tok or tok in STOPWORDS or len(tok) <= 2:
+                continue
+            for name, words in NATURE_WORDS.items():
+                if any(tok == w or tok == w + "s" or tok == w + "es" for w in words) and (
+                    NATURE_DIR / f"{name}.jpg"
+                ).is_file():
+                    return name
+        return None
+
+    beats: list[tuple[float, float, str]] = []
+    if cues:
+        b0 = 0.0
+        buf: list[str] = []
+        end = 0.0
+        for cue in cues:
+            a = max(0.0, min(duration, float(cue["start"])))
+            b = max(a, min(duration, float(cue["end"])))
+            if b <= b0 and not buf:
+                continue
+            piece = str(cue.get("text") or "")
+            idea = theme(piece)
+            have = theme(" ".join(buf)) if buf else None
+            if buf and idea and have and idea != have:
+                beats.append((b0, max(end, b0 + 0.4), " ".join(buf)))
+                b0 = max(end, a)
+                buf = []
+                end = b0
+            buf.append(piece)
+            end = max(end, b)
+            if end - b0 >= 3.2 or (end - b0 >= 2.2 and piece.rstrip()[-1:] in ".!?"):
+                beats.append((b0, max(end, b0 + 0.4), " ".join(buf)))
+                b0 = end
+                buf = []
+                end = b0
+        if b0 < duration - 0.05:
+            beats.append((b0, duration, " ".join(buf)))
+    if not beats:
+        t = 0.0
+        while t < duration - 0.05:
+            span = min(4.0, duration - t)
+            beats.append((t, t + span, ""))
+            t += 4.0
+    rest = [p for p in fractals if p != prefer]
+    rng.shuffle(rest)
+    deck = ([prefer] if prefer is not None else []) + rest
+    drawn = 0
+    others = tuple(name for name in COLOR_FX if name != "kaleido")
     slots: list[dict] = []
-    t = 0.0
-    while t < duration - 0.05:
-        span = min(ART_SLOT, duration - t)
-        glitch = rng.random() < ART_CHANCE
-        hold = rng.choice(COLOR_FX) if rng.random() < ART_CHANCE else None
+    prev = None
+    for i, (t0, t1, text) in enumerate(beats):
+        pair = ("kaleido", rng.choice(others))
+        edge = order[i % len(order)]
+        nature = theme(text)
+        keep = None
+        if prev:
+            keep = ("fractal", "fx", "edge")[i % 3]
+            if keep == "fractal" and (prev["fractal"] is None or drawn < len(deck)):
+                keep = "fx"
+        if keep == "fractal":
+            fractal = prev["fractal"]
+        elif deck:
+            if drawn >= len(deck):
+                rng.shuffle(deck)
+                drawn = 0
+            fractal = deck[drawn]
+            drawn += 1
+        else:
+            fractal = None
+        if keep == "fx":
+            pair = prev["fx"]
+        elif keep == "edge":
+            edge = prev["edge"]
         at = None
-        if glitch and span > GLITCH_SECS + 0.4:
-            at = rng.uniform(t + 0.25, t + span - GLITCH_SECS - 0.05)
-        slots.append({
-            "t0": t,
-            "t1": t + span,
-            "edge": order[len(slots) % len(order)],
-            "hold": hold,
+        if rng.random() < ART_CHANCE and t1 - t0 > GLITCH_SECS + 0.4:
+            lo = t0 + 0.25
+            hi = t1 - GLITCH_SECS - 0.05
+            if hi > lo:
+                at = rng.uniform(lo, hi)
+        prev = {
+            "t0": t0,
+            "t1": t1,
+            "edge": edge,
+            "fx": pair,
+            "fractal": fractal,
+            "nature": nature,
             "glitch": at,
-        })
-        t += ART_SLOT
+        }
+        slots.append(prev)
     symbols = rng.random() < SYMBOL_VIDEO_CHANCE
     pops: list[float] = []
     if symbols:
@@ -1043,6 +1202,8 @@ def build_art_backdrop(
     height: int = H,
     fractal: Path | None = None,
     sacred: Path | None = None,
+    cues: list[dict] | None = None,
+    cue_origin: float = 0.0,
 ) -> Path:
     """Centered fractal underlay; when sacred is set, slow-expand it on top."""
     work.mkdir(parents=True, exist_ok=True)
@@ -1060,17 +1221,28 @@ def build_art_backdrop(
     dest = work / f"art-backdrop-{width}x{height}.mp4"
     import numpy as np
 
-    base = np.asarray(_cover_rgb(under if fractal else under, width, height).convert("RGB"))
     sacred_rgba = None
     if sacred is not None and is_sacred(sacred):
         sacred_rgba = np_rgba(_fit_rgba(sacred, width, height))
     geos = list_sacred_art()
     if sacred is not None:
         geos = [p for p in geos if p.resolve() != sacred.resolve()]
-    slots, pops, symbols_on = _art_plan(f"{seed}-{width}x{height}", duration)
+    local = [
+        {
+            "start": max(0.0, float(c["start"]) - cue_origin),
+            "end": min(duration, float(c["end"]) - cue_origin),
+            "text": c.get("text") or "",
+        }
+        for c in (cues or [])
+        if float(c["end"]) - cue_origin > 0 and float(c["start"]) - cue_origin < duration
+    ]
+    slots, pops, symbols_on = _art_plan(
+        f"{seed}-{width}x{height}", duration, local or None,
+        prefer=fractal if fractal is not None and not is_sacred(fractal) else None,
+    )
     notes = [
-        f"{s['t0']:.0f}s {s['edge']}"
-        + (f"+{s['hold']}" if s["hold"] else "")
+        f"{s['t0']:.0f}s {s['edge']}+{'+'.join(s['fx'])}"
+        + (f" {s['nature']}" if s["nature"] else "")
         + (" glitch" if s["glitch"] is not None else "")
         for s in slots
     ]
@@ -1089,21 +1261,38 @@ def build_art_backdrop(
             layer = _glitch_rgba(layer, t)
         return _tint_sacred(layer, (t * 40) % 360)
 
+    def rgb_plate(path: Path):
+        key = "rgb:" + str(path)
+        if key not in cache:
+            cache[key] = np.asarray(
+                _cover_rgb(path, width, height, _solid_focus(path)).convert("RGB")
+            )
+        return cache[key]
+
     def frames():
         count = max(1, int(round(duration * ART_FPS)))
         for i in range(count):
             t = i / ART_FPS
-            frame = base
             slot = next((s for s in slots if s["t0"] <= t < s["t1"]), slots[-1] if slots else None)
+            frame = rgb_plate((slot.get("fractal") if slot else None) or under)
+            if slot and slot.get("nature"):
+                nat = NATURE_DIR / f"{slot['nature']}.jpg"
+                if nat.is_file():
+                    frame = np.clip(
+                        frame.astype(np.float32) * 0.5 + rgb_plate(nat).astype(np.float32) * 0.5,
+                        0,
+                        255,
+                    ).astype(np.uint8)
             if sacred_rgba is not None:
                 z = SACRED_MIN_OVER + (SACRED_EXPAND - SACRED_MIN_OVER) * min(
                     1.0, t / max(duration, 0.01)
                 )
                 hue = edges.NAMES.index(slot["edge"]) * (360 / len(edges.NAMES)) if slot else 40
                 frame = _over(frame, _tint_sacred(_zoom_center(sacred_rgba, z), hue + t * 12), 0.9)
-            if slot and slot["hold"]:
-                frame = _hold_fx(frame, slot["hold"], t, slot["t0"])
-            elif slot:
+            if slot and slot.get("fx"):
+                for name in slot["fx"]:
+                    frame = _hold_fx(frame, name, t, slot["t0"])
+            if slot:
                 frame = _apply_edge(frame, slot["edge"], t)
             if (
                 slot
@@ -1710,31 +1899,32 @@ def _support_inputs(
     band_h: int,
     work: Path,
     seed: str = "support",
+    cues: list[dict] | None = None,
+    cue_origin: float = 0.0,
 ) -> tuple[list[str], str]:
     """Return ffmpeg input args and a filter that produces a [support] band of W x band_h.
 
-    Still art: fractal under sacred (slow expand) when the pick is sacred geometry.
+    Still art only. A second video can be another talking head; the clip with
+    audio stays the only face. Fractal under sacred when the pick is sacred.
     """
-    if _support_is_still(support):
-        if is_sacred(support):
-            fractal = _pick_from(list_fractal_art(), seed + "-under")
-            sacred = support
-        else:
-            fractal, sacred = support, None
-        backdrop = build_art_backdrop(
-            duration, work / "support-art", seed,
-            width=W, height=band_h, fractal=fractal, sacred=sacred,
-        )
-        return (
-            ["-i", str(backdrop)],
-            f"[1:v]scale={W}:{band_h}:flags=lanczos,setsar=1[support]",
-        )
+    if not _support_is_still(support):
+        picked = pick_art(seed)
+        if picked is None:
+            raise FileNotFoundError("support video dropped; no still art")
+        support = picked
+    if is_sacred(support):
+        fractal = _pick_from(list_fractal_art(), seed + "-under")
+        sacred = support
+    else:
+        fractal, sacred = support, None
+    backdrop = build_art_backdrop(
+        duration, work / "support-art", seed,
+        width=W, height=band_h, fractal=fractal, sacred=sacred,
+        cues=cues, cue_origin=cue_origin,
+    )
     return (
-        ["-ss", "0", "-t", f"{duration:.3f}", "-i", str(support)],
-        (
-            f"[1:v]scale={W}:{band_h}:force_original_aspect_ratio=increase:flags=lanczos,"
-            f"crop={W}:{band_h},setsar=1[support]"
-        ),
+        ["-i", str(backdrop)],
+        f"[1:v]scale={W}:{band_h}:flags=lanczos,setsar=1[support]",
     )
 
 
@@ -1763,8 +1953,12 @@ def render_picture(
     plan: FramingPlan,
     work: Path,
     dest: Path,
+    cues: list[dict] | None = None,
 ) -> None:
-    """Cut the 9:16 picture (layout + framing + cutaways). No logo or captions."""
+    """Cut the 9:16 picture (layout + framing + cutaways). No logo or captions.
+
+    The source video is the only picture that can show a face. Support is art.
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
     src_w, src_h = probe_wh(video)
     duration = end - start
@@ -1777,15 +1971,16 @@ def render_picture(
     if plan.mode == "main-bottom":
         # Prefer sacred-on-fractal for the art pane; fall back to a support clip or fractal.
         fractal, sacred = pick_art_stack(f"{video.stem}-mb-{start:.1f}")
-        support = plan.support
+        support = plan.support if plan.support is not None and _support_is_still(plan.support) else None
         if support is None:
             support = sacred or fractal or plan.art or pick_logo()
         if support is None:
-            raise FileNotFoundError("main-bottom needs a support still or video")
+            raise FileNotFoundError("main-bottom needs a support still")
         if _support_is_still(support) and sacred and fractal:
             backdrop = build_art_backdrop(
                 duration, work / "mb-art", f"{video.stem}-mb-{start:.1f}",
                 width=W, height=MAIN_BOTTOM_TOP, fractal=fractal, sacred=sacred,
+                cues=cues, cue_origin=start,
             )
             support_args, support_filter = (
                 ["-i", str(backdrop)],
@@ -1794,6 +1989,7 @@ def render_picture(
         else:
             support_args, support_filter = _support_inputs(
                 support, duration, MAIN_BOTTOM_TOP, work, seed=f"{video.stem}-mb",
+                cues=cues, cue_origin=start,
             )
         inputs += support_args
         filters.append(support_filter)
@@ -1827,6 +2023,7 @@ def render_picture(
         backdrop = build_art_backdrop(
             duration, work / "lb-art", f"{video.stem}-lb-{start:.1f}",
             width=W, height=H, fractal=fractal, sacred=sacred,
+            cues=cues, cue_origin=start,
         )
         vid_h = int(round(W * src_h / src_w))
         if vid_h % 2:
@@ -1859,15 +2056,16 @@ def render_picture(
         last = "base"
         if plan.mode == "cutaway":
             fractal, sacred = pick_art_stack(f"{video.stem}-cutaway-{start:.1f}")
-            support = plan.support
+            support = plan.support if plan.support is not None and _support_is_still(plan.support) else None
             if support is None:
                 support = sacred or fractal or plan.art or pick_logo()
             if support is None:
-                raise FileNotFoundError("cutaway needs a support still or video")
+                raise FileNotFoundError("cutaway needs a support still")
             if _support_is_still(support) and sacred and fractal:
                 backdrop = build_art_backdrop(
                     duration, work / "cut-art", f"{video.stem}-cut-{start:.1f}",
                     width=W, height=CUTAWAY_BAND, fractal=fractal, sacred=sacred,
+                    cues=cues, cue_origin=start,
                 )
                 support_args, support_filter = (
                     ["-i", str(backdrop)],
@@ -1876,6 +2074,7 @@ def render_picture(
             else:
                 support_args, support_filter = _support_inputs(
                     support, duration, CUTAWAY_BAND, work, seed=f"{video.stem}-cut",
+                    cues=cues, cue_origin=start,
                 )
                 support_filter = support_filter.replace("[support]", "[band]")
             inputs += support_args
@@ -2327,7 +2526,7 @@ def composite_top(
 
 def render_short(video: Path, start: float, end: float, cues: list[dict], plan: FramingPlan, work: Path, dest: Path) -> None:
     picture = work / "picture.mp4"
-    render_picture(video, start, end, plan, work, picture)
+    render_picture(video, start, end, plan, work, picture, cues=cues)
     layout = "main-bottom" if plan.mode == "main-bottom" else None
     composite_top(picture, cues, start, end, work, dest, layout=layout, plan=plan)
 

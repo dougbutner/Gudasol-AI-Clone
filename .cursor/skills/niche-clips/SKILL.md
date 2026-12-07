@@ -67,8 +67,15 @@ and Gudasol stay separate in the same store.
 Keep the niche caption look from `config.json` / `render-styles.json`
 (gold chip, Bebas Neue, up to three words, 220px above the bottom). Title
 prefix and tags come from that niche’s `.env`
-(`YOUTUBE_TITLE_PREFIX`, `YOUTUBE_TAGS`). The main video is the only audio.
-A support clip or fractal still is silent.
+(`YOUTUBE_TITLE_PREFIX`, `YOUTUBE_TAGS`). The main video is the only audio and the only talking head. Support is a
+fractal or sacred still, never a second video. A viral opening clip with a
+face is skipped. Art beats follow the caption times. Every beat runs the kaleidoscope,
+plus one of prism, wedges, hue, rings, or mirror, plus an edge. The hub
+is a solid point on that picture, not an empty middle. Fractal pictures
+walk the whole set before one repeats. The next beat keeps one of the
+fractal, the effect pair, or the edge, and swaps the others, so a look
+holds for a short stretch. When the words name water, leaf, stone, sky,
+fire, or flower, that nature still joins the beat.
 
 Layouts under test: `full`, `main-bottom`, `cutaway`.
 

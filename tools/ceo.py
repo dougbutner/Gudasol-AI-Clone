@@ -422,7 +422,19 @@ def take_clip(conn: sqlite3.Connection, subject: str) -> tuple[Path | None, str 
         if not path.is_file() and not hooks.save(item["url"], path):
             continue
         span = shorts.probe_duration(path)
-        if span < 0.4 or span > 8:
+        face = False
+        if 0.4 <= span <= 8:
+            with tempfile.TemporaryDirectory() as td:
+                frame = Path(td) / "f.jpg"
+                try:
+                    shorts.extract_frame(path, min(0.4, max(0.0, span * 0.35)), frame)
+                except subprocess.CalledProcessError:
+                    face = True
+                if frame.is_file() and any(
+                    row.get("faces") for row in shorts.detect_faces_dir(Path(td))
+                ):
+                    face = True
+        if span < 0.4 or span > 8 or face:
             path.unlink(missing_ok=True)
             if item["url"] not in known:
                 conn.execute(
@@ -1323,24 +1335,8 @@ def read_stats(conn: sqlite3.Connection, niche: Path) -> int:
     return count
 
 
-def find_support(niche: Path, main_id: str, on_lane: list[str]) -> Path | None:
-    sources = niche / "sources"
-    if sources.is_dir():
-        for path in sorted(sources.glob("*.mp4")):
-            if path.stem == main_id:
-                continue
-            info = path.with_suffix(".info.json")
-            title = path.stem
-            desc = ""
-            if info.is_file():
-                try:
-                    payload = json.loads(info.read_text(encoding="utf-8"))
-                    title = str(payload.get("title") or title)
-                    desc = str(payload.get("description") or "")
-                except json.JSONDecodeError:
-                    pass
-            if on_lane_match(title, desc, on_lane):
-                return path
+def find_support(niche: Path, main_id: str, _on_lane: list[str]) -> Path | None:
+    """Fractal or sacred still. Another lecture would be a second talking head."""
     return shorts.pick_art(f"{niche.name}-{main_id}")
 
 
@@ -1675,7 +1671,7 @@ def cut_one(
                 shorts.on_encode = lambda frac, title=title: mark_render(
                     0.32 + 0.36 * frac, f"🎬 {title} · picture {int(frac * 100)}%"
                 )
-            shorts.render_picture(video, start, end, plan, work, picture)
+            shorts.render_picture(video, start, end, plan, work, picture, cues=section_cues)
             shorts.on_encode = None
             effect, effect_reason = choose_effect(conn, niche.name, plan)
             effected = work / "effected.mp4"
