@@ -1,8 +1,8 @@
 # CEO status
 
-Updated: 2026-12-08T20:19:12+00:00
+Updated: 2026-12-08T21:01:06+00:00
 
-Gudasol: fill made 0; ready=3/50; Gudasol: cut failed (duplicate window already cut)
+Gudasol: fill made 0; ready=3/50; Gudasol: no source available
 
 ## Projects
 
@@ -55,6 +55,9 @@ clips on disk unused=4 used-and-deleted=24
 
 ## Recent posts
 
+- 2026-12-08T21:01:05+00:00 · tiktok · Aquarius Academy · channel? · cutaway · warm · ask/stroke/stagger · views=None likes=None · v_inbox_file~v2.7717040952786864141
+- 2026-12-08T20:50:27+00:00 · tiktok · Aquarius Academy · channel? · main-bottom · lift-contrast · ask/marker/stagger · views=None likes=None · v_inbox_file~v2.7717038139503822862
+- 2026-12-08T20:32:12+00:00 · reddit · Aquarius Academy · channel? · main-bottom · lift-contrast · ask/marker/stagger · views=None likes=None · None
 - 2026-12-08T20:16:07+00:00 · tiktok · Aquarius Academy · channel? · cutaway · fade-in · ask/shadow/pyramid · views=None likes=None · v_inbox_file~v2.7717029307729971213
 - 2026-12-08T19:55:15+00:00 · pinterest · Aquarius Academy · channel? · cutaway · fade-in · ask/shadow/pyramid · views=None likes=None · https://www.youtube.com/watch?v=tObTxDKqYC8
 - 2026-12-08T19:46:00+00:00 · tiktok · Aquarius Academy · channel? · main-bottom · cool · cloud/pill/pyramid · views=None likes=None · v_inbox_file~v2.7717021563870251021
@@ -64,9 +67,6 @@ clips on disk unused=4 used-and-deleted=24
 - 2026-12-08T19:11:09+00:00 · youtube · Aquarius Academy · channel? · cutaway · warm · ask/stroke/stagger · views=2 likes=None · https://www.youtube.com/watch?v=1F5HcP1F-kM
 - 2026-12-08T17:07:38+00:00 · pinterest · Aquarius Academy · channel? · main-bottom · lift-contrast · ask/marker/stagger · views=None likes=None · https://www.youtube.com/watch?v=wNtiXqr4M7E
 - 2026-12-08T17:01:58+00:00 · youtube · Aquarius Academy · channel? · main-bottom · lift-contrast · ask/marker/stagger · views=12 likes=None · https://www.youtube.com/watch?v=wNtiXqr4M7E
-- 2026-12-08T15:18:45+00:00 · pinterest · Aquarius Academy · channel? · main-bottom · cool · cloud/pill/pyramid · views=None likes=None · https://www.youtube.com/watch?v=nrBFNStL6Kc
-- 2026-12-08T14:48:07+00:00 · reddit · Aquarius Academy · channel? · cutaway · fade-in · ask/shadow/pyramid · views=None likes=None · None
-- 2026-12-08T14:46:35+00:00 · youtube · Aquarius Academy · channel? · cutaway · fade-in · ask/shadow/pyramid · views=141 likes=5 · https://www.youtube.com/watch?v=tObTxDKqYC8
 
 ## Awaiting approval
 
@@ -76,11 +76,11 @@ clips on disk unused=4 used-and-deleted=24
 
 ## Last decisions
 
-- 2026-12-08T20:18:23+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: duplicate window already cut
-- 2026-12-08T20:16:07+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: rotate to none until each active effect has 4 posts with a 24h read
-- 2026-12-08T20:16:07+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
-- 2026-12-08T20:12:13+00:00 · Gudasol · full · rotate to full until each arm has 4 posts with a 24h read
-- 2026-12-08T20:01:26+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: duplicate window already cut
-- 2026-12-08T20:01:12+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: rotate to none until each active effect has 4 posts with a 24h read
-- 2026-12-08T20:01:12+00:00 · Aquarius Academy · full · lift-contrast · rotate to full until each arm has 4 posts with a 24h read | effect lift-contrast: duplicate window already cut
-- 2026-12-08T19:55:15+00:00 · Gudasol · full · rotate to full until each arm has 4 posts with a 24h read
+- 2026-12-08T21:01:06+00:00 · Gudasol · full · rotate to full until each arm has 4 posts with a 24h read
+- 2026-12-08T21:01:06+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-08T20:50:27+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: duplicate window already cut
+- 2026-12-08T20:50:27+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-08T20:46:28+00:00 · Gudasol · full · rotate to full until each arm has 4 posts with a 24h read
+- 2026-12-08T20:46:28+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-08T20:34:32+00:00 · Gudasol · full · rotate to full until each arm has 4 posts with a 24h read
+- 2026-12-08T20:34:32+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
