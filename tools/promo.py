@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / ".cursor" / "skills" / "promo-comments" / "SKILL.md"
 VOICE = Path.home() / ".cursor" / "skills" / "my-voice-douglas-gudasol" / "SKILL.md"
 LABELS = (
+    ("answer", "Answer"),
     ("core", "Core"),
     ("humor", "Short & humorous"),
     ("questions", "Questions"),
@@ -109,7 +110,9 @@ def ensure_tables(conn) -> None:
             note TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
-            body TEXT
+            body TEXT,
+            stats TEXT,
+            rank INTEGER
         );
         """
     )
@@ -117,6 +120,16 @@ def ensure_tables(conn) -> None:
     if "body" not in cols:
         try:
             conn.execute("ALTER TABLE promo_hits ADD COLUMN body TEXT")
+        except Exception:
+            pass
+    if "stats" not in cols:
+        try:
+            conn.execute("ALTER TABLE promo_hits ADD COLUMN stats TEXT")
+        except Exception:
+            pass
+    if "rank" not in cols:
+        try:
+            conn.execute("ALTER TABLE promo_hits ADD COLUMN rank INTEGER")
         except Exception:
             pass
     conn.commit()
@@ -159,16 +172,22 @@ def _insert(
     author: str,
     when: datetime,
     body: str = "",
+    stats: str = "",
+    rank: int = 0,
 ) -> int:
     link, label = _match(course, title, excerpt)
     now = _utc()
-    cur = conn.execute(
+    existed = conn.execute("SELECT 1 FROM promo_hits WHERE url = ?", (url,)).fetchone()
+    conn.execute(
         """
         INSERT INTO promo_hits (
             platform, url, title, excerpt, author, posted_at, course_code, course_title,
-            link_url, link_label, comments, status, note, created_at, updated_at, body
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'found', '', ?, ?, ?)
-        ON CONFLICT(url) DO NOTHING
+            link_url, link_label, comments, status, note, created_at, updated_at, body, stats, rank
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'found', '', ?, ?, ?, ?, ?)
+        ON CONFLICT(url) DO UPDATE SET
+            stats = excluded.stats,
+            rank = excluded.rank,
+            updated_at = excluded.updated_at
         """,
         (
             platform,
@@ -184,9 +203,11 @@ def _insert(
             now,
             now,
             body.strip()[:20000],
+            stats,
+            rank,
         ),
     )
-    return int(cur.rowcount or 0)
+    return 0 if existed else 1
 
 
 def _words(query: str) -> list[str]:
@@ -194,28 +215,28 @@ def _words(query: str) -> list[str]:
     return [word.lower() for word in re.findall(r"[A-Za-z0-9']+", query) if len(word) >= 3 and word.lower() not in skip]
 
 
-def _about(query: str, title: str, excerpt: str) -> bool:
-    words = _words(query)
-    if not words:
-        return True
-    title_l = title.lower()
-    hay = f"{title_l} {excerpt}".lower()
-    for word in words:
-        if len(word) <= 3:
-            if re.search(rf"\b{re.escape(word)}\b", title_l):
-                return True
-        elif re.search(rf"\b{re.escape(word)}\b", hay):
+def _about(course: dict[str, Any], title: str, excerpt: str) -> bool:
+    hay = f"{title} {excerpt}".lower()
+    for lesson in course.get("lessons") or []:
+        cleaned = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", str(lesson.get("title") or "").lower())).strip()
+        if len(cleaned) >= 8 and cleaned in hay:
             return True
+    hit = 0
+    for word in _words(_query(course)):
+        if re.search(rf"\b{re.escape(word)}\b", hay):
+            hit += 1
+            if hit >= 2:
+                return True
     return False
 
 
-def _reddit(client, integration: str, connection: str, query: str, cutoff: datetime) -> list[dict[str, Any]]:
+def _reddit(client, integration: str, connection: str, query: str, cutoff: datetime, course: dict[str, Any]) -> list[dict[str, Any]]:
     _, _, payload = client.proxy(
         "GET",
         integration,
         connection,
         "/search",
-        params={"q": query, "sort": "relevance", "t": "month", "type": "link", "limit": "25"},
+        params={"q": query, "sort": "top", "t": "month", "type": "link", "limit": "25"},
         headers={"User-Agent": "AquariusAcademy/1.0 by Aquarius_Academy"},
     )
     rows = []
@@ -225,7 +246,16 @@ def _reddit(client, integration: str, connection: str, query: str, cutoff: datet
         link = str(post.get("permalink") or "")
         title = str(post.get("title") or "")
         excerpt = str(post.get("selftext") or "")
-        if not when or when < cutoff or not link or not _about(query, title, excerpt):
+        score = int(post.get("score") or 0)
+        comments = int(post.get("num_comments") or 0)
+        if (
+            not when
+            or when < cutoff
+            or not link
+            or score < 2
+            or (datetime.now(timezone.utc) - when > timedelta(days=14) and comments < 1)
+            or not _about(course, title, excerpt)
+        ):
             continue
         if link.startswith("/"):
             link = "https://www.reddit.com" + link
@@ -237,11 +267,12 @@ def _reddit(client, integration: str, connection: str, query: str, cutoff: datet
                 "body": excerpt,
                 "author": str(post.get("author") or ""),
                 "when": when,
+                "stats": f"{score} up · {comments} comments",
+                "rank": score,
             }
         )
-        if len(rows) >= 5:
-            break
-    return rows
+    rows.sort(key=lambda row: row["rank"], reverse=True)
+    return rows[:5]
 
 
 def _medium_nodes(node: Any, found: list[dict[str, Any]]) -> None:
@@ -255,7 +286,7 @@ def _medium_nodes(node: Any, found: list[dict[str, Any]]) -> None:
             _medium_nodes(value, found)
 
 
-def _medium_feed(query: str, tag: str, cutoff: datetime) -> list[dict[str, Any]]:
+def _medium_feed(query: str, tag: str, cutoff: datetime, course: dict[str, Any]) -> list[dict[str, Any]]:
     import xml.etree.ElementTree as ET
     from email.utils import parsedate_to_datetime
 
@@ -275,7 +306,7 @@ def _medium_feed(query: str, tag: str, cutoff: datetime) -> list[dict[str, Any]]
         if when and when.tzinfo is None:
             when = when.replace(tzinfo=timezone.utc)
         excerpt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", item.findtext("description") or "")).strip()
-        if not when or when < cutoff or not link or not _about(query, title, excerpt):
+        if not when or when < cutoff or not link or not _about(course, title, excerpt):
             continue
         rows.append(
             {
@@ -284,6 +315,8 @@ def _medium_feed(query: str, tag: str, cutoff: datetime) -> list[dict[str, Any]]
                 "excerpt": excerpt,
                 "author": item.findtext("{http://purl.org/dc/elements/1.1/}creator") or "",
                 "when": when.astimezone(timezone.utc),
+                "stats": "",
+                "rank": 0,
             }
         )
         if len(rows) >= 5:
@@ -291,7 +324,7 @@ def _medium_feed(query: str, tag: str, cutoff: datetime) -> list[dict[str, Any]]
     return rows
 
 
-def _medium(query: str, tag: str, cutoff: datetime, notes: list[str]) -> list[dict[str, Any]]:
+def _medium(query: str, tag: str, cutoff: datetime, notes: list[str], course: dict[str, Any]) -> list[dict[str, Any]]:
     try:
         req = urllib.request.Request(
             "https://medium.com/search/posts?" + urllib.parse.urlencode({"q": query}),
@@ -308,7 +341,7 @@ def _medium(query: str, tag: str, cutoff: datetime, notes: list[str]) -> list[di
     except Exception:
         if not any(note.startswith("medium:") for note in notes):
             notes.append("medium: search blocked, using the tag feed")
-        return _medium_feed(query, tag, cutoff) if tag else []
+        return _medium_feed(query, tag, cutoff, course) if tag else []
     nodes: list[dict[str, Any]] = []
     _medium_nodes(payload, nodes)
     users = {}
@@ -325,21 +358,31 @@ def _medium(query: str, tag: str, cutoff: datetime, notes: list[str]) -> list[di
         title = str(node.get("title") or "")
         virtuals = node.get("virtuals") if isinstance(node.get("virtuals"), dict) else {}
         preview = str(virtuals.get("subtitle") or "")
-        if not when or when < cutoff or not _about(query, title, preview):
+        claps = int(virtuals.get("recommends") or node.get("clapCount") or 0)
+        if not when or when < cutoff or not _about(course, title, preview) or (("recommends" in virtuals or "clapCount" in node) and claps < 1):
             continue
         user = users.get(str(node.get("creatorId") or "")) if isinstance(users, dict) else None
         name = str((user or {}).get("username") or "") if isinstance(user, dict) else ""
         url = str(node.get("mediumUrl") or "")
         if not url:
             url = f"https://medium.com/@{name}/{slug}" if name else f"https://medium.com/p/{slug}"
-        rows.append({"url": url.split("?")[0], "title": title, "excerpt": preview, "author": name, "when": when})
+        rows.append(
+            {
+                "url": url.split("?")[0],
+                "title": title,
+                "excerpt": preview,
+                "author": name,
+                "when": when,
+                "stats": f"{claps} claps" if claps else "",
+                "rank": claps,
+            }
+        )
         seen.add(slug)
-        if len(rows) >= 5:
-            break
-    return rows
+    rows.sort(key=lambda row: row["rank"], reverse=True)
+    return rows[:5]
 
 
-def _hive(tag: str, account: str, cutoff: datetime) -> list[dict[str, Any]]:
+def _hive(tag: str, account: str, cutoff: datetime, course: dict[str, Any]) -> list[dict[str, Any]]:
     body = json.dumps(
         {
             "jsonrpc": "2.0",
@@ -363,27 +406,31 @@ def _hive(tag: str, account: str, cutoff: datetime) -> list[dict[str, Any]]:
             continue
         when = _when(post.get("created"))
         permlink = str(post.get("permlink") or "")
-        if not when or when < cutoff or not author or not permlink:
-            continue
+        votes = int(((post.get("stats") if isinstance(post.get("stats"), dict) else {}) or {}).get("total_votes") or len(post.get("active_votes") or []) or 0)
+        children = int(post.get("children") or 0)
+        title = str(post.get("title") or "")
         text = re.sub(r"!\[[^\]]*\]\([^)]+\)", " ", str(post.get("body") or ""))
         text = re.sub(r"[ \t]+", " ", text)
         text = re.sub(r"\n{3,}", "\n\n", text).strip()
+        if not when or when < cutoff or not author or not permlink or (votes < 1 and children < 1) or not _about(course, title, text):
+            continue
         rows.append(
             {
                 "url": f"https://hive.blog/@{author}/{permlink}",
-                "title": str(post.get("title") or ""),
+                "title": title,
                 "excerpt": text,
                 "body": text,
                 "author": author,
                 "when": when,
+                "stats": f"{votes} votes · {children} replies",
+                "rank": votes + children,
             }
         )
-        if len(rows) >= 5:
-            break
-    return rows
+    rows.sort(key=lambda row: row["rank"], reverse=True)
+    return rows[:5]
 
 
-def _youtube(client, integration: str, connection: str, query: str, cutoff: datetime, mine: str) -> list[dict[str, Any]]:
+def _youtube(client, integration: str, connection: str, query: str, cutoff: datetime, mine: str, course: dict[str, Any], notes: list[str] | None = None) -> list[dict[str, Any]]:
     _, _, payload = client.proxy(
         "GET",
         integration,
@@ -392,8 +439,8 @@ def _youtube(client, integration: str, connection: str, query: str, cutoff: date
         params={
             "part": "snippet",
             "type": "video",
-            "order": "date",
-            "maxResults": "10",
+            "order": "viewCount",
+            "maxResults": "15",
             "publishedAfter": cutoff.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "q": query,
         },
@@ -406,20 +453,57 @@ def _youtube(client, integration: str, connection: str, query: str, cutoff: date
         channel = str(snippet.get("channelId") or "")
         title = str(snippet.get("title") or "")
         excerpt = str(snippet.get("description") or "")
-        if not video or not when or when < cutoff or (mine and channel == mine) or not _about(query, title, excerpt):
+        if not video or not when or when < cutoff or (mine and channel == mine) or not _about(course, title, excerpt):
             continue
         rows.append(
             {
+                "id": video,
                 "url": f"https://www.youtube.com/watch?v={video}",
                 "title": title,
                 "excerpt": excerpt,
                 "author": str(snippet.get("channelTitle") or ""),
                 "when": when,
+                "stats": "",
+                "rank": 0,
             }
         )
-        if len(rows) >= 5:
-            break
-    return rows
+    if not rows:
+        return []
+    try:
+        _, _, data = client.proxy(
+            "GET",
+            integration,
+            connection,
+            "/youtube/v3/videos",
+            params={"part": "statistics", "id": ",".join(row["id"] for row in rows)},
+        )
+        by = {}
+        for item in (data or {}).get("items") or []:
+            counts = item.get("statistics") or {}
+            views = int(counts.get("viewCount") or 0)
+            likes = int(counts.get("likeCount") or 0)
+            comments = int(counts.get("commentCount") or 0)
+            if views < 1 and comments < 1:
+                continue
+            by[str(item.get("id") or "")] = (
+                f"{views:,} views · {likes:,} likes · {comments:,} comment{'s' if comments != 1 else ''}",
+                views,
+            )
+        kept = []
+        for row in rows:
+            got = by.get(row.pop("id"))
+            if not got:
+                continue
+            row["stats"], row["rank"] = got
+            kept.append(row)
+        rows = kept
+    except Exception as exc:
+        for row in rows:
+            row.pop("id", None)
+        if notes is not None and not any(str(note).startswith("youtube stats") for note in notes):
+            notes.append(f"youtube stats: {exc}"[:240])
+    rows.sort(key=lambda row: row["rank"], reverse=True)
+    return rows[:5]
 
 
 def find(conn) -> dict[str, Any]:
@@ -473,26 +557,26 @@ def find(conn) -> dict[str, Any]:
             continue
         if client and reddit_id and reddit_key:
             try:
-                for row in _reddit(client, reddit_id, reddit_key, query, cutoff):
-                    added += _insert(conn, course, "reddit", row["url"], row["title"], row["excerpt"], row["author"], row["when"], row.get("body") or "")
+                for row in _reddit(client, reddit_id, reddit_key, query, cutoff, course):
+                    added += _insert(conn, course, "reddit", row["url"], row["title"], row["excerpt"], row["author"], row["when"], row.get("body") or "", row.get("stats") or "", int(row.get("rank") or 0))
             except Exception as exc:
                 notes.append(f"reddit {course.get('code')}: {exc}"[:240])
         try:
-            for row in _medium(query, _tag(course), cutoff, notes):
-                added += _insert(conn, course, "medium", row["url"], row["title"], row["excerpt"], row["author"], row["when"])
+            for row in _medium(query, _tag(course), cutoff, notes, course):
+                added += _insert(conn, course, "medium", row["url"], row["title"], row["excerpt"], row["author"], row["when"], "", row.get("stats") or "", int(row.get("rank") or 0))
         except Exception as exc:
             notes.append(f"medium {course.get('code')}: {exc}"[:240])
         tag = _tag(course)
         if tag:
             try:
-                for row in _hive(tag, account, cutoff):
-                    added += _insert(conn, course, "hive", row["url"], row["title"], row["excerpt"], row["author"], row["when"], row.get("body") or "")
+                for row in _hive(tag, account, cutoff, course):
+                    added += _insert(conn, course, "hive", row["url"], row["title"], row["excerpt"], row["author"], row["when"], row.get("body") or "", row.get("stats") or "", int(row.get("rank") or 0))
             except Exception as exc:
                 notes.append(f"hive {course.get('code')}: {exc}"[:240])
         if client and integration and connection:
             try:
-                for row in _youtube(client, integration, connection, query, cutoff, mine):
-                    added += _insert(conn, course, "youtube", row["url"], row["title"], row["excerpt"], row["author"], row["when"])
+                for row in _youtube(client, integration, connection, query, cutoff, mine, course, notes):
+                    added += _insert(conn, course, "youtube", row["url"], row["title"], row["excerpt"], row["author"], row["when"], "", row.get("stats") or "", int(row.get("rank") or 0))
             except Exception as exc:
                 notes.append(f"youtube {course.get('code')}: {exc}"[:240])
     conn.commit()
@@ -614,7 +698,7 @@ def payload(conn) -> dict[str, Any]:
             """
             SELECT * FROM promo_hits
             WHERE status != 'dismissed'
-            ORDER BY posted_at DESC, id DESC
+            ORDER BY CASE platform WHEN 'youtube' THEN 0 ELSE 1 END, COALESCE(rank, 0) DESC, posted_at DESC, id DESC
             """
         )
     )
@@ -629,7 +713,7 @@ def payload(conn) -> dict[str, Any]:
     ]
     client = None
     links: dict[str, tuple[str, str]] = {}
-    if any(row["platform"] in ("youtube", "reddit") for row in pending):
+    if any(row["platform"] == "youtube" for row in rows) or any(row["platform"] in ("youtube", "reddit") for row in pending):
         try:
             skool_promo._niche_env()
             client = share.nango_client()
@@ -666,9 +750,54 @@ def payload(conn) -> dict[str, Any]:
             conn.execute("UPDATE promo_hits SET body = ? WHERE id = ?", (text, hit_id))
         if found:
             conn.commit()
+    ranks: dict[int, tuple[str, int]] = {}
+    pair = links.get("youtube") or ("", "")
+    if client and pair[0]:
+        ids = []
+        for row in rows:
+            if row["platform"] != "youtube":
+                continue
+            found_id = re.search(r"(?:v=|youtu\.be/)([\w-]{6,})", str(row["url"] or ""))
+            if found_id:
+                ids.append(found_id.group(1))
+        if ids:
+            try:
+                _, _, data = client.proxy(
+                    "GET",
+                    pair[0],
+                    pair[1],
+                    "/youtube/v3/videos",
+                    params={"part": "statistics", "id": ",".join(list(dict.fromkeys(ids))[:50])},
+                )
+                by = {}
+                for item in (data or {}).get("items") or []:
+                    counts = item.get("statistics") or {}
+                    views = int(counts.get("viewCount") or 0)
+                    comments = int(counts.get("commentCount") or 0)
+                    by[str(item.get("id") or "")] = (
+                        f"{views:,} views · {int(counts.get('likeCount') or 0):,} likes · {comments:,} comment{'s' if comments != 1 else ''}",
+                        views,
+                    )
+                for row in rows:
+                    if row["platform"] != "youtube":
+                        continue
+                    found_id = re.search(r"(?:v=|youtu\.be/)([\w-]{6,})", str(row["url"] or ""))
+                    got = by.get(found_id.group(1) if found_id else "")
+                    if not got:
+                        continue
+                    ranks[int(row["id"])] = got
+                    conn.execute(
+                        "UPDATE promo_hits SET stats = ?, rank = ? WHERE id = ?",
+                        (got[0], got[1], int(row["id"])),
+                    )
+                if ranks:
+                    conn.commit()
+            except Exception:
+                pass
     hits = []
     for row in rows:
         text = found.get(int(row["id"])) or str(row["body"] or "").strip() or str(row["excerpt"] or "")
+        stat = ranks.get(int(row["id"])) or (row["stats"] or "", int(row["rank"] or 0))
         hits.append(
             {
                 "id": int(row["id"]),
@@ -685,9 +814,13 @@ def payload(conn) -> dict[str, Any]:
                 "link_label": row["link_label"] or "",
                 "status": row["status"],
                 "note": row["note"] or "",
+                "stats": stat[0],
+                "rank": stat[1],
                 "versions": _versions(row["comments"] or ""),
             }
         )
+    hits.sort(key=lambda hit: hit["posted_at"] or "", reverse=True)
+    hits.sort(key=lambda hit: (hit["platform"] != "youtube", -int(hit["rank"] or 0)))
     return {"ok": True, "hits": hits}
 
 
@@ -698,22 +831,33 @@ def _course(code: str) -> dict[str, Any] | None:
     return None
 
 
-def _source(course: dict[str, Any] | None, title: str, excerpt: str) -> tuple[str, str, str]:
+def _source(course: dict[str, Any] | None, title: str, excerpt: str) -> tuple[str, str, str, bool]:
     if not course:
-        return "", "", ""
-    hay = f"{title} {excerpt}".lower()
+        return "", "", "", True
+    hay = set(re.findall(r"[a-z0-9']{4,}", f"{title} {excerpt}".lower()))
+    best = None
+    best_n = 0
+    hearing = ""
     for lesson in course.get("lessons") or []:
-        cleaned = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", str(lesson.get("title") or "").lower())).strip()
-        word = max(cleaned.split(), key=len) if cleaned else ""
-        if (len(cleaned) >= 8 and cleaned in hay) or (len(word) >= 6 and re.search(rf"\b{re.escape(word)}\b", hay)):
-            film = str(lesson.get("youtube") or "").strip()
-            if film:
-                text = str(lesson.get("body") or "")[:4000]
-                hearing = skool_promo._transcript(str(course.get("slug") or ""), str(lesson.get("stem") or ""))
-                if hearing:
-                    text = f"{text}\n{hearing[:3000]}"
-                return film, str(course.get("url") or ""), text
-    return str(course.get("playlist") or ""), str(course.get("url") or ""), str(course.get("blurb") or "")[:4000]
+        heard = skool_promo._transcript(str(course.get("slug") or ""), str(lesson.get("stem") or ""))
+        n = len(hay & set(re.findall(r"[a-z0-9']{4,}", f"{lesson.get('body') or ''}\n{heard}".lower())))
+        if n > best_n:
+            best_n = n
+            best = lesson
+            hearing = heard
+    if not best or not best_n:
+        return str(course.get("playlist") or ""), str(course.get("url") or ""), str(course.get("blurb") or "")[:4000], True
+    span = " ".join(
+        sent
+        for sent in re.split(r"(?<=[.!?])\s+", re.sub(r"\s+", " ", hearing))
+        if hay & set(re.findall(r"[a-z0-9']{4,}", sent.lower()))
+    )[:1500]
+    return (
+        str(best.get("youtube") or "").strip() or str(course.get("playlist") or ""),
+        str(course.get("url") or ""),
+        f"{str(best.get('body') or '')[:2000]}\n{span}".strip(),
+        len(hearing) < 400,
+    )
 
 
 def _mention() -> str:
@@ -847,9 +991,9 @@ def _lengths(raw: str, shuffle: bool) -> tuple[dict[str, str], dict[str, str]]:
     old_len = data.get("lengths") if isinstance(data.get("lengths"), dict) else {}
     old_men = data.get("mentions") if isinstance(data.get("mentions"), dict) else {}
     if shuffle or not all(old_len.get(key) in TIERS for key, _label in LABELS):
-        old_len = {key: random.choice(TIERS) for key, _label in LABELS}
+        old_len = {key: random.choice(TIERS) if shuffle or old_len.get(key) not in TIERS else old_len[key] for key, _label in LABELS}
     if not all(old_men.get(key) in ("domain", "video", "course") for key, _label in LABELS):
-        old_men = {key: _mention() for key, _label in LABELS}
+        old_men = {key: old_men[key] if old_men.get(key) in ("domain", "video", "course") else _mention() for key, _label in LABELS}
     return old_len, old_men
 
 
@@ -887,15 +1031,20 @@ def generate(conn, hit_id: int = 0, shuffle: bool = False, key: str = "", instru
             stored = {}
         course = _course(str(row["course_code"] or ""))
         shown = str(row["body"] or "").strip() or str(row["excerpt"] or "")
-        video, classroom, source = _source(course, str(row["title"] or ""), shown)
+        video, classroom, source, thin = _source(course, str(row["title"] or ""), shown)
         if not video and "youtu" in str(row["link_url"] or ""):
             video = str(row["link_url"])
         if not classroom and "skool.com" in str(row["link_url"] or ""):
             classroom = str(row["link_url"])
         lengths, mentions = _lengths(str(row["comments"] or ""), False)
-        if mentions[key] == "video" and not video:
+        prior = stored.get("mentions") if isinstance(stored.get("mentions"), dict) else {}
+        if prior.get(key) not in ("domain", "video", "course"):
+            mentions[key] = "video" if video and not thin else ("course" if classroom else "domain")
+            if not re.search(r"\?|\bhow do i\b|\bstuck\b|\bhelp\b", f"{row['title']}\n{shown}", re.I):
+                mentions[key] = "domain"
+        elif mentions[key] == "video" and not video:
             mentions[key] = "domain"
-        if mentions[key] == "course" and not classroom:
+        elif mentions[key] == "course" and not classroom:
             mentions[key] = "domain"
         platform = str(row["platform"] or "")
         kind = mentions[key]
@@ -958,17 +1107,17 @@ def generate(conn, hit_id: int = 0, shuffle: bool = False, key: str = "", instru
     for row in rows:
         course = _course(str(row["course_code"] or ""))
         shown = str(row["body"] or "").strip() or str(row["excerpt"] or "")
-        video, classroom, source = _source(course, str(row["title"] or ""), shown)
+        video, classroom, source, thin = _source(course, str(row["title"] or ""), shown)
         if not video and "youtu" in str(row["link_url"] or ""):
             video = str(row["link_url"])
         if not classroom and "skool.com" in str(row["link_url"] or ""):
             classroom = str(row["link_url"])
         lengths, mentions = _lengths(str(row["comments"] or ""), shuffle)
+        kind = "domain"
+        if re.search(r"\?|\bhow do i\b|\bstuck\b|\bhelp\b", f"{row['title']}\n{shown}", re.I):
+            kind = "video" if video and not thin else ("course" if classroom else "domain")
         for key, _label in LABELS:
-            if mentions[key] == "video" and not video:
-                mentions[key] = "domain"
-            if mentions[key] == "course" and not classroom:
-                mentions[key] = "domain"
+            mentions[key] = kind
         platform = str(row["platform"] or "")
         syntax = (
             "Plain text. A video or course mention is the bare URL inside a sentence. No markdown brackets."

@@ -1,18 +1,18 @@
 # CEO status
 
-Updated: 2026-12-07T20:43:48+00:00
+Updated: 2026-12-08T20:19:12+00:00
 
-Aquarius Academy: fill made 1; ready=0/10; Aquarius Academy: filled short 10 layout=full effect=none
+Gudasol: fill made 0; ready=3/50; Gudasol: cut failed (duplicate window already cut)
 
 ## Projects
 
-- Aquarius Academy · channel=unknown (no id) · ready=0/10 · Aquarius Academy
-- Gudasol · channel=unknown (no id) · ready=0/10 · Gudasol
+- Aquarius Academy · channel=unknown (no id) · ready=10/50 · Aquarius Academy
+- Gudasol · channel=unknown (no id) · ready=3/50 · Gudasol
 
 ## Settings
 
-- Aquarius Academy: ready_min=10 posts_per_day=5 gap_hours=2.0
-- Gudasol: ready_min=10 posts_per_day=5 gap_hours=2.0
+- Aquarius Academy: ready_min=50 posts_per_day=5 gap_hours=2.0
+- Gudasol: ready_min=50 posts_per_day=5 gap_hours=2.0
 
 ## Effects
 
@@ -27,7 +27,7 @@ Aquarius Academy: fill made 1; ready=0/10; Aquarius Academy: filled short 10 lay
 
 ## Hooks
 
-clips on disk unused=4 used-and-deleted=2
+clips on disk unused=4 used-and-deleted=24
 - Aquarius Academy kinds: ask, cloud, viral
   styles: invert, marker, neon, pill, shadow, stroke
   last review: 2026-12-02T01:34:04+00:00 · keep hook · no hook retire this week
@@ -42,14 +42,7 @@ clips on disk unused=4 used-and-deleted=2
 
 ## Ready queue
 
-None.
-
-## Recent posts
-
-None yet.
-
-## Awaiting approval
-
+- short 15 · Aquarius Academy · full · fade-in · ask/invert/stagger · Aquarius Academy/seven-levels-of-density-consciousness-ascension-law-of-one/seven-levels-of-density-consciousness-ascension-law-of-one-s06-full-fade-in-ask.mp4 · Seven Levels Of Density Consciousness [Ascension & Law Of One]
 - short 1 · Aquarius Academy · full · none · — · Aquarius Academy/a-course-on-universal-consciousness-aquarius-academy/a-course-on-universal-consciousness-aquarius-academy-s01-full.mp4 · A Course on Universal Consciousness ⨇ Aquarius.Academy
 - short 2 · Aquarius Academy · full · none · — · Aquarius Academy/what-is-chi-intro-to-energy-work-lightwork-chi-prana-ki-1-6/what-is-chi-intro-to-energy-work-lightwork-chi-prana-ki-1-6-s01-full-none.mp4 · What Is Chi ~~ Intro To Energy Work (Lightwork, Chi, Prana, Ki) (1/6)
 - short 3 · Aquarius Academy · main-bottom · fade-in · — · Aquarius Academy/what-is-chi-intro-to-energy-work-lightwork-chi-prana-ki-1-6/what-is-chi-intro-to-energy-work-lightwork-chi-prana-ki-1-6-s02-main-bottom-fade-in.mp4 · What Is Chi ~~ Intro To Energy Work (Lightwork, Chi, Prana, Ki) (1/6)
@@ -59,15 +52,35 @@ None yet.
 - short 7 · Aquarius Academy · full · none · cloud/marker/cross · Aquarius Academy/what-is-chi-intro-to-energy-work-lightwork-chi-prana-ki-1-6/what-is-chi-intro-to-energy-work-lightwork-chi-prana-ki-1-6-s08-full-none-cloud.mp4 · What Is Chi ~~ Intro To Energy Work (Lightwork, Chi, Prana, Ki) (1/6)
 - short 8 · Aquarius Academy · main-bottom · none · ask/marker/diamond · Aquarius Academy/what-is-chi-intro-to-energy-work-lightwork-chi-prana-ki-1-6/what-is-chi-intro-to-energy-work-lightwork-chi-prana-ki-1-6-s09-main-bottom-none-ask.mp4 · What Is Chi ~~ Intro To Energy Work (Lightwork, Chi, Prana, Ki) (1/6)
 - short 9 · Aquarius Academy · full · none · viral/pill/stack/aiseo-1 · Aquarius Academy/what-is-chi-intro-to-energy-work-lightwork-chi-prana-ki-1-6/what-is-chi-intro-to-energy-work-lightwork-chi-prana-ki-1-6-s10-full-none-viral.mp4 · What Is Chi ~~ Intro To Energy Work (Lightwork, Chi, Prana, Ki) (1/6)
-- short 10 · Aquarius Academy · full · none · ask/neon/pyramid · Aquarius Academy/max-planck-s-universal-mind-consciousness-as-the-matrix-of-r/max-planck-s-universal-mind-consciousness-as-the-matrix-of-r-s04-full-none-ask.mp4 · Max Planck’s Universal Mind - Consciousness as the Matrix of Reality
+
+## Recent posts
+
+- 2026-12-08T20:16:07+00:00 · tiktok · Aquarius Academy · channel? · cutaway · fade-in · ask/shadow/pyramid · views=None likes=None · v_inbox_file~v2.7717029307729971213
+- 2026-12-08T19:55:15+00:00 · pinterest · Aquarius Academy · channel? · cutaway · fade-in · ask/shadow/pyramid · views=None likes=None · https://www.youtube.com/watch?v=tObTxDKqYC8
+- 2026-12-08T19:46:00+00:00 · tiktok · Aquarius Academy · channel? · main-bottom · cool · cloud/pill/pyramid · views=None likes=None · v_inbox_file~v2.7717021563870251021
+- 2026-12-08T19:31:41+00:00 · tiktok · Aquarius Academy · channel? · full · none · ask/neon/pyramid · views=None likes=None · v_inbox_file~v2.7717017831174932494
+- 2026-12-08T19:17:07+00:00 · pinterest · Aquarius Academy · channel? · cutaway · warm · ask/stroke/stagger · views=None likes=None · https://www.youtube.com/watch?v=1F5HcP1F-kM
+- 2026-12-08T19:13:28+00:00 · reddit · Aquarius Academy · channel? · cutaway · warm · ask/stroke/stagger · views=None likes=None · None
+- 2026-12-08T19:11:09+00:00 · youtube · Aquarius Academy · channel? · cutaway · warm · ask/stroke/stagger · views=2 likes=None · https://www.youtube.com/watch?v=1F5HcP1F-kM
+- 2026-12-08T17:07:38+00:00 · pinterest · Aquarius Academy · channel? · main-bottom · lift-contrast · ask/marker/stagger · views=None likes=None · https://www.youtube.com/watch?v=wNtiXqr4M7E
+- 2026-12-08T17:01:58+00:00 · youtube · Aquarius Academy · channel? · main-bottom · lift-contrast · ask/marker/stagger · views=12 likes=None · https://www.youtube.com/watch?v=wNtiXqr4M7E
+- 2026-12-08T15:18:45+00:00 · pinterest · Aquarius Academy · channel? · main-bottom · cool · cloud/pill/pyramid · views=None likes=None · https://www.youtube.com/watch?v=nrBFNStL6Kc
+- 2026-12-08T14:48:07+00:00 · reddit · Aquarius Academy · channel? · cutaway · fade-in · ask/shadow/pyramid · views=None likes=None · None
+- 2026-12-08T14:46:35+00:00 · youtube · Aquarius Academy · channel? · cutaway · fade-in · ask/shadow/pyramid · views=141 likes=5 · https://www.youtube.com/watch?v=tObTxDKqYC8
+
+## Awaiting approval
+
+- short 16 · Gudasol · full · none · viral/shadow/pyramid/mixkit-35648 · Gudasol/gudasol-rough-basalt-ep-director-s-cut-school-for-galactic-d/gudasol-rough-basalt-ep-director-s-cut-school-for-galactic-d-s01-full-none-viral.mp4 · Gudasol 🜛 Rough Basalt EP [ Director's Cut ] ☽☀︎ ☾ School for Galactic Diplomats ⚚ 11/11/26
+- short 17 · Gudasol · full · none · cloud/stroke/stack · Gudasol/gudasol-rough-basalt-ep-director-s-cut-school-for-galactic-d/gudasol-rough-basalt-ep-director-s-cut-school-for-galactic-d-s02-full-none-cloud.mp4 · Gudasol 🜛 Rough Basalt EP [ Director's Cut ] ☽☀︎ ☾ School for Galactic Diplomats ⚚ 11/11/26
+- short 18 · Gudasol · full · none · cloud/marker/cross · Gudasol/gudasol-rough-basalt-ep-director-s-cut-school-for-galactic-d/gudasol-rough-basalt-ep-director-s-cut-school-for-galactic-d-s03-full-none-cloud.mp4 · Gudasol 🜛 Rough Basalt EP [ Director's Cut ] ☽☀︎ ☾ School for Galactic Diplomats ⚚ 11/11/26
 
 ## Last decisions
 
-- 2026-12-07T20:39:38+00:00 · Gudasol · full · rotate to full until each arm has 4 posts with a 24h read
-- 2026-12-07T20:39:38+00:00 · Gudasol · — · hook review: no hook retire this week
-- 2026-12-07T20:39:38+00:00 · Gudasol · — · none · effect review: no retire this week; none_samples=0; active=none,cool,fade-in,lift-contrast,warm
-- 2026-12-07T20:39:18+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: rotate to none until each active effect has 4 posts with a 24h read
-- 2026-12-07T20:36:48+00:00 · Aquarius Academy · full · rotate to full until each arm has 4 posts with a 24h read
-- 2026-12-07T06:53:06+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
-- 2026-12-06T20:00:15+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
-- 2026-12-06T06:23:54+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-08T20:18:23+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: duplicate window already cut
+- 2026-12-08T20:16:07+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: rotate to none until each active effect has 4 posts with a 24h read
+- 2026-12-08T20:16:07+00:00 · Aquarius Academy · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-08T20:12:13+00:00 · Gudasol · full · rotate to full until each arm has 4 posts with a 24h read
+- 2026-12-08T20:01:26+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: duplicate window already cut
+- 2026-12-08T20:01:12+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: rotate to none until each active effect has 4 posts with a 24h read
+- 2026-12-08T20:01:12+00:00 · Aquarius Academy · full · lift-contrast · rotate to full until each arm has 4 posts with a 24h read | effect lift-contrast: duplicate window already cut
+- 2026-12-08T19:55:15+00:00 · Gudasol · full · rotate to full until each arm has 4 posts with a 24h read

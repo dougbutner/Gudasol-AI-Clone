@@ -150,7 +150,7 @@ def _video_codec() -> tuple[str, list[str]]:
     if "libx264" in out:
         return "libx264", ["-preset", "veryfast", "-crf", "20"]
     if "h264_videotoolbox" in out:
-        return "h264_videotoolbox", ["-b:v", "8M"]
+        return "h264_videotoolbox", ["-b:v", "2500k"]
     return "libx264", ["-preset", "veryfast", "-crf", "20"]
 
 

@@ -37,6 +37,8 @@ const state = {
   promo: null,
   promoEdit: "",
   promoNotes: [],
+  ideas: null,
+  ideasLoading: "",
 }
 
 mountTetraChrome({
@@ -94,6 +96,14 @@ function esc(value) {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
+}
+
+function count(n) {
+  const v = Number(n)
+  if (!Number.isFinite(v)) return "—"
+  if (v >= 1000000) return `${(v / 1000000).toFixed(v >= 10000000 ? 0 : 1)}M`
+  if (v >= 1000) return `${(v / 1000).toFixed(v >= 10000 ? 0 : 1)}k`
+  return String(v)
 }
 
 function ago(iso) {
@@ -308,7 +318,7 @@ function render() {
   ]
   const sources = niche.queued_sources || []
   const nextSource = sources.find((source) => source.made < source.shorts_max) || null
-  const howMany = form?.n || settings.ready_min || 10
+  const howMany = form?.n || settings.ready_min || 50
   const meterOn = Boolean(state.progress?.on)
   const meterPct = state.progress?.pct || 0
   const meterLabel = state.progress?.label || "🎬 starting"
@@ -333,7 +343,7 @@ function render() {
         .map(
           (n) => `
         <button class="desk__tab ${n.name === niche.name ? "is-active" : ""}" type="button" data-niche="${esc(n.name)}">
-          ${esc(n.name)} · ${n.ready}/${n.settings?.ready_min ?? 10}
+          ${esc(n.name)} · ${n.ready}/${n.settings?.ready_min ?? 50}
         </button>`,
         )
         .join("")}
@@ -342,7 +352,7 @@ function render() {
     ${state.message ? `<p class="desk__msg ${state.bad ? "is-bad" : ""}">${esc(state.message)}</p>` : ""}
 
     <div class="desk__meta">
-      <div class="desk__stat"><strong>${ready}/${settings.ready_min ?? 10}</strong><span>Ready</span></div>
+      <div class="desk__stat"><strong>${ready}/${settings.ready_min ?? 50}</strong><span>Ready</span></div>
       <div class="desk__stat"><strong>${settings.posts_per_day ?? 5}</strong><span>Posts / day</span></div>
       <div class="desk__stat"><strong>${settings.gap_hours ?? 2}h</strong><span>Gap</span></div>
       <div class="desk__stat"><strong>${awaiting}</strong><span>Awaiting</span></div>
@@ -387,7 +397,7 @@ function render() {
       <div class="desk__row">
         <div class="desk__field-block">
           <label for="ready_min">Ready minimum</label>
-          <input id="ready_min" type="number" min="1" value="${esc(form?.ready ?? settings.ready_min ?? 10)}" />
+          <input id="ready_min" type="number" min="1" value="${esc(form?.ready ?? settings.ready_min ?? 50)}" />
         </div>
         <div class="desk__field-block">
           <label for="posts_per_day">Posts per day</label>
@@ -414,6 +424,37 @@ function render() {
       <div class="desk__field-block">
         <label for="queue_urls">YouTube URLs</label>
         <textarea id="queue_urls" rows="5" placeholder="https://www.youtube.com/playlist?list=...&#10;https://youtu.be/... 5">${esc(form?.urls || "")}</textarea>
+      </div>
+      <div class="desk__ideas" id="ideas">
+        <h3>Last 30 days</h3>
+        ${
+          state.ideas?.niche !== niche.name
+            ? `<p class="desk__short-meta">Checking your top shorts and what is getting views now.</p>`
+            : ""
+        }
+        ${
+          state.ideas?.niche === niche.name && state.ideas.note
+            ? `<p class="desk__short-meta">${esc(state.ideas.note)}</p>`
+            : ""
+        }
+        ${
+          state.ideas?.niche === niche.name && state.ideas.items?.length
+            ? `<ol>${state.ideas.items
+                .map((item) => {
+                  const bits = [`${count(item.views)} views`]
+                  if (item.comments != null) bits.push(`${count(item.comments)} comments`)
+                  if (item.likes != null) bits.push(`${count(item.likes)} likes`)
+                  if (item.engagement != null) bits.push(`${(Number(item.engagement) * 100).toFixed(1)}%`)
+                  if (item.uploaded) bits.push(item.uploaded)
+                  return `<li>
+                    <a href="${esc(item.url)}" target="_blank" rel="noreferrer">${esc(item.title)}</a>
+                    <span class="desk__order-meta">${esc(bits.join(" · "))}</span>
+                    <button class="tetra-btn" type="button" data-act="idea-add" data-url="${esc(item.url)}">Add to list</button>
+                  </li>`
+                })
+                .join("")}</ol>`
+            : ""
+        }
       </div>
       <div class="desk__row">
         <div class="desk__field-block">
@@ -482,6 +523,32 @@ function render() {
   } else {
     window.scrollTo(0, y)
   }
+  loadIdeas()
+}
+
+function loadIdeas() {
+  const niche = currentNiche()
+  if (!niche || location.hash === "#skool" || location.hash === "#promo") return
+  if (state.ideas?.niche === niche.name || state.ideasLoading === niche.name) return
+  state.ideasLoading = niche.name
+  const name = niche.name
+  api(`/api/suggestions?project=${encodeURIComponent(name)}`)
+    .then((data) => {
+      if (currentNiche()?.name !== name) return
+      state.ideas = {
+        niche: name,
+        items: data.items || [],
+        note: data.note || "",
+      }
+      state.ideasLoading = ""
+      render()
+    })
+    .catch((err) => {
+      if (currentNiche()?.name !== name) return
+      state.ideas = { niche: name, items: [], note: String(err.message || err) }
+      state.ideasLoading = ""
+      render()
+    })
 }
 
 function skoolCard(piece, posted) {
@@ -618,12 +685,11 @@ function renderSkool() {
   }
 }
 
-function promoCard(hit) {
-  const versions = (hit.versions || [])
-    .map((version) => {
-      const editing = state.promoEdit === `${hit.id}:${version.key}`
-      const meta = [version.length, version.mention].filter(Boolean).join(" · ")
-      return `<div class="desk__promo-version">
+function promoCard(hit, place) {
+  const draw = (version) => {
+    const editing = state.promoEdit === `${hit.id}:${version.key}`
+    const meta = [version.length, version.mention].filter(Boolean).join(" · ")
+    return `<div class="desk__promo-version">
         <div class="desk__actions">
           <span class="desk__short-meta">${esc(version.label)}${meta ? ` · ${esc(meta)}` : ""}</span>
           <button class="tetra-btn" type="button" data-act="promo-copy">Copy</button>
@@ -641,18 +707,20 @@ function promoCard(hit) {
           </div>
         </div>
       </div>`
-    })
-    .join("")
+  }
+  const answer = (hit.versions || []).filter((version) => version.key === "answer").map(draw).join("")
+  const rest = (hit.versions || []).filter((version) => version.key !== "answer").map(draw).join("")
   return `<article class="desk__short" id="promo-${hit.id}">
     <div class="desk__short-head">
       <div>
-        <p class="desk__next">${esc(hit.course_code)} · ${esc(hit.platform)} · ${esc(hit.status)}</p>
+        <p class="desk__next">${place ? `#${place} · ` : ""}${esc(hit.course_code)} · ${esc(hit.platform)} · ${esc(hit.status)}</p>
         <h3 class="desk__short-title"><a href="${esc(hit.url)}" target="_blank" rel="noreferrer">${esc(hit.title || "untitled")}</a></h3>
         <p class="desk__short-meta">${esc(hit.author)}${hit.posted_at ? ` · ${esc(ago(hit.posted_at))}` : ""}${
           hit.link_url
             ? ` · <a href="${esc(hit.link_url)}" target="_blank" rel="noreferrer">${esc(hit.link_label || "lesson")}</a>`
             : ""
         }</p>
+        ${hit.stats ? `<p class="desk__short-meta">${esc(hit.stats)}</p>` : ""}
         ${hit.note && hit.status !== "skip" ? `<p class="desk__msg is-bad">${esc(hit.note)}</p>` : ""}
       </div>
       <div class="desk__actions">
@@ -662,7 +730,11 @@ function promoCard(hit) {
       </div>
     </div>
     ${hit.post || hit.excerpt ? `<pre class="desk__promo-post">${esc(hit.post || hit.excerpt)}</pre>` : ""}
-    ${hit.status === "skip" ? `<p class="desk__copy">${esc(hit.note || "Not about this course.")}</p>` : versions}
+    ${
+      hit.status === "skip"
+        ? `<p class="desk__copy">${esc(hit.note || "Not about this course.")}</p>`
+        : `${answer}${rest ? `<details class="desk__promo-rest"${(hit.versions || []).some((version) => state.promoEdit === `${hit.id}:${version.key}` && version.key !== "answer") ? " open" : ""}><summary>Other versions</summary>${rest}</details>` : ""}`
+    }
   </article>`
 }
 
@@ -702,8 +774,28 @@ function renderPromo() {
       <button class="tetra-btn" type="button" data-act="promo-generate" ${state.busy ? "disabled" : ""}>Generate open</button>
     </section>
     <section class="desk__panel">
+      <h2>Videos</h2>
+      <p class="desk__short-meta">Best first, by views, likes, and comments.</p>
+      ${
+        open.filter((hit) => hit.platform === "youtube").length
+          ? open
+              .filter((hit) => hit.platform === "youtube")
+              .map((hit, i) => promoCard(hit, hit.stats ? i + 1 : 0))
+              .join("")
+          : `<p class="desk__empty">No recent videos with views yet.</p>`
+      }
+    </section>
+    <section class="desk__panel">
       <h2>Posts</h2>
-      ${open.length ? open.map((hit) => promoCard(hit)).join("") : `<p class="desk__empty">No posts yet. Find looks at the last 30 days.</p>`}
+      <p class="desk__short-meta">Best first. The full post stays on the card, with the exact counts beside it.</p>
+      ${
+        open.filter((hit) => hit.platform !== "youtube").length
+          ? open
+              .filter((hit) => hit.platform !== "youtube")
+              .map((hit) => promoCard(hit))
+              .join("")
+          : `<p class="desk__empty">No posts yet. Find looks at the last 30 days.</p>`
+      }
     </section>
     ${
       skipped.length
@@ -733,6 +825,8 @@ function bind() {
     btn.addEventListener("click", () => {
       state.niche = btn.getAttribute("data-niche")
       state.form = null
+      state.ideas = null
+      state.ideasLoading = ""
       state.editId = 0
       state.copy = null
       render()
@@ -854,6 +948,18 @@ async function onAction(act, btn) {
   if (act === "past-day") {
     state.pastDay = btn.getAttribute("data-day") || ""
     state.pastId = 0
+    render()
+    return
+  }
+  if (act === "idea-add") {
+    const url = btn.getAttribute("data-url") || ""
+    const box = app.querySelector("#queue_urls")
+    if (box && url) {
+      const lines = box.value.split(/\n/).map((line) => line.trim()).filter(Boolean)
+      if (!lines.some((line) => line.split(/\s+/)[0] === url)) lines.push(url)
+      box.value = lines.join("\n")
+    }
+    if (state.ideas?.items) state.ideas.items = state.ideas.items.filter((item) => item.url !== url)
     render()
     return
   }

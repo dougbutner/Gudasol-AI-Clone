@@ -603,10 +603,12 @@ def video_encoder() -> list[str]:
             stderr=subprocess.STDOUT,
         )
     except (subprocess.CalledProcessError, FileNotFoundError):
-        return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
+        return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26"]
+    if "libx264" in out:
+        return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26"]
     if "h264_videotoolbox" in out:
-        return ["-c:v", "h264_videotoolbox", "-b:v", "8M"]
-    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
+        return ["-c:v", "h264_videotoolbox", "-b:v", "2500k"]
+    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26"]
 
 
 def prepare_support_still(src: Path, dest: Path, band_h: int) -> None:
@@ -1171,27 +1173,30 @@ def _art_plan(
 
 def _encode_rgb(frames, dest: Path, width: int, height: int, fps: int, duration: float) -> None:
     enc = video_encoder()
-    proc = subprocess.Popen(
-        [
-            "ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
-            "-s", f"{width}x{height}", "-r", str(fps), "-i", "-",
-            *enc, "-pix_fmt", "yuv420p", "-an",
-            "-t", f"{duration:.3f}", "-movflags", "+faststart", str(dest),
-        ],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
-    assert proc.stdin is not None
-    try:
-        for frame in frames:
-            proc.stdin.write(frame.tobytes())
-    finally:
-        proc.stdin.close()
-    err = proc.stderr.read() if proc.stderr else b""
-    code = proc.wait()
+    log = dest.with_suffix(".ffmpeg.log")
+    with log.open("wb") as err_file:
+        proc = subprocess.Popen(
+            [
+                "ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                "-s", f"{width}x{height}", "-r", str(fps), "-i", "-",
+                *enc, "-pix_fmt", "yuv420p", "-an",
+                "-t", f"{duration:.3f}", "-movflags", "+faststart", str(dest),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=err_file,
+        )
+        assert proc.stdin is not None
+        try:
+            for frame in frames:
+                proc.stdin.write(frame.tobytes())
+        finally:
+            proc.stdin.close()
+        code = proc.wait()
     if code != 0:
+        err = log.read_bytes()[-4000:] if log.is_file() else b""
         raise subprocess.CalledProcessError(code, "ffmpeg", stderr=err)
+    log.unlink(missing_ok=True)
 
 
 def build_art_backdrop(

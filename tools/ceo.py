@@ -85,13 +85,14 @@ DESTINATIONS = (
     "linkedin",
     "pinterest",
 )
-DEFAULT_READY_MIN = 10
+DEFAULT_READY_MIN = 50
 DEFAULT_POSTS_PER_DAY = 5
 DEFAULT_GAP_HOURS = 2.0
 EFFECT_MIN_SAMPLES = 4
 EFFECT_RETIRE_RATIO = 0.60
 EFFECT_REVIEW_DAYS = 7
 HOST = "gha" if os.environ.get("GITHUB_ACTIONS") == "true" else "local"
+SUGGEST_CACHE: dict[str, tuple[str, dict[str, Any]]] = {}
 SERVE_HOST = "127.0.0.1"
 SERVE_PORT = 8765
 CONNECTIONS_TEMPLATE: dict[str, Any] = {
@@ -833,7 +834,7 @@ def ready_count(conn: sqlite3.Connection, niche: str) -> int:
             """
             SELECT COUNT(*) FROM shorts s
             JOIN sources src ON src.id = s.source_id
-            WHERE src.niche = ? AND s.status = 'rendered'
+            WHERE src.niche = ? AND s.status IN ('rendered', 'awaiting_approval')
               AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.short_id = s.id)
             """,
             (niche,),
@@ -1075,6 +1076,282 @@ def search_youtube(term: str, limit: int = 8) -> list[dict[str, Any]]:
         except json.JSONDecodeError:
             continue
     return rows
+
+
+def youtube_stats(urls: list[str]) -> list[dict[str, Any]]:
+    """Live view, like, and comment counts. Empty when a video cannot be read."""
+    ytdlp = ytdlp_bin()
+    if not ytdlp or not urls:
+        return []
+    try:
+        proc = subprocess.run(
+            [
+                ytdlp, "--skip-download", "--no-warnings", "--ignore-errors",
+                "--print",
+                "%(id)s\x1f%(view_count)s\x1f%(like_count)s\x1f%(comment_count)s\x1f%(upload_date)s\x1f%(duration)s\x1f%(title)s",
+                *urls,
+            ],
+            text=True,
+            capture_output=True,
+            timeout=90,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    found: list[dict[str, Any]] = []
+    for line in proc.stdout.splitlines():
+        parts = line.split("\x1f")
+        if len(parts) < 7 or not re.fullmatch(r"[\w-]{11}", parts[0]):
+            continue
+        nums: list[int | None] = []
+        for text in parts[1:4]:
+            if text in ("", "NA", "None"):
+                nums.append(None)
+                continue
+            try:
+                nums.append(int(float(text)))
+            except ValueError:
+                nums.append(None)
+        uploaded = "" if parts[4] in ("", "NA", "None") else parts[4]
+        try:
+            duration = float(parts[5]) if parts[5] not in ("", "NA", "None") else None
+        except ValueError:
+            duration = None
+        found.append({
+            "id": parts[0],
+            "views": nums[0],
+            "likes": nums[1],
+            "comments": nums[2],
+            "uploaded": uploaded,
+            "duration": duration,
+            "title": "\x1f".join(parts[6:]),
+        })
+    return found
+
+
+def suggest_sources(conn: sqlite3.Connection, niche: Path, limit: int = 8) -> dict[str, Any]:
+    """Recent high-view videos on the same subjects as this niche's best shorts."""
+    cached = SUGGEST_CACHE.get(niche.name)
+    if cached:
+        then = parse_time(cached[0])
+        if then and datetime.now(timezone.utc) - then < timedelta(minutes=20):
+            return cached[1]
+    posts = conn.execute(
+        """
+        SELECT p.id AS post_id, p.platform_id, p.url, p.posted_at, s.post_title,
+               src.youtube_id, src.title, src.term
+        FROM posts p
+        JOIN shorts s ON s.id = p.short_id
+        JOIN sources src ON src.id = s.source_id
+        WHERE src.niche = ? AND p.platform = 'youtube' AND p.platform_id IS NOT NULL
+        ORDER BY p.posted_at DESC
+        LIMIT 15
+        """,
+        (niche.name,),
+    ).fetchall()
+    if not posts:
+        payload = {
+            "ok": True,
+            "items": [],
+            "based_on": [],
+            "note": "No YouTube shorts posted yet, so there is nothing to match.",
+        }
+        SUGGEST_CACHE[niche.name] = (utc_now(), payload)
+        return payload
+    if not ytdlp_bin():
+        return {
+            "ok": True,
+            "items": [],
+            "based_on": [],
+            "note": "yt-dlp is not on this Mac, so live view counts could not be read.",
+        }
+    live = {
+        item["id"]: item
+        for item in youtube_stats([
+            f"https://www.youtube.com/watch?v={row['platform_id']}" for row in posts
+        ])
+    }
+    ranked: list[dict[str, Any]] = []
+    for row in posts:
+        stat = live.get(row["platform_id"]) or {}
+        views = stat.get("views")
+        if views is not None:
+            conn.execute(
+                """
+                INSERT INTO reads (post_id, read_at, views, likes, comments, shares, stuck)
+                VALUES (?, ?, ?, ?, ?, NULL, 0)
+                """,
+                (row["post_id"], utc_now(), views, stat.get("likes"), stat.get("comments")),
+            )
+        ranked.append({
+            "views": -1 if views is None else int(views),
+            "source_id": row["youtube_id"],
+            "source_title": row["title"] or row["youtube_id"],
+            "source_url": f"https://www.youtube.com/watch?v={row['youtube_id']}",
+            "short_title": row["post_title"] or row["title"] or row["platform_id"],
+            "short_url": row["url"] or f"https://www.youtube.com/watch?v={row['platform_id']}",
+            "short_views": views,
+        })
+    conn.commit()
+    ranked.sort(key=lambda item: item["views"], reverse=True)
+    queries: list[str] = []
+    seen_sources: list[str] = []
+    for item in ranked:
+        if item["source_id"] in seen_sources:
+            continue
+        seen_sources.append(item["source_id"])
+        if item["source_title"] not in queries:
+            queries.append(item["source_title"])
+        if len(seen_sources) >= 2:
+            break
+    known = {
+        row["youtube_id"]
+        for row in conn.execute("SELECT youtube_id FROM sources WHERE niche = ?", (niche.name,))
+    }
+    known.update(row["platform_id"] for row in posts)
+    stops = {"the", "of", "and", "for", "with", "from", "that", "this", "into", "your", "are", "was", "one"}
+    per_query: list[list[dict[str, Any]]] = []
+    answered = 0
+    for query in queries:
+        url = "https://www.youtube.com/results?" + urllib.parse.urlencode({
+            "search_query": query,
+            "sp": "EgIIBA==",
+        })
+        try:
+            raw = subprocess.check_output(
+                [
+                    ytdlp_bin() or "", "--flat-playlist", "--dump-single-json",
+                    "--playlist-end", "15", "--no-warnings", url,
+                ],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=45,
+            )
+            data = json.loads(raw)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, json.JSONDecodeError, OSError):
+            per_query.append([])
+            continue
+        answered += 1
+        words = {
+            word for word in re.findall(r"[a-z0-9]+", query.lower())
+            if len(word) > 2 and word not in stops
+        }
+        hits: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for entry in data.get("entries") or []:
+            if not isinstance(entry, dict):
+                continue
+            vid = str(entry.get("id") or "")
+            if not re.fullmatch(r"[\w-]{11}", vid) or vid in known or vid in seen_ids:
+                continue
+            title = str(entry.get("title") or vid)
+            if words and not words & set(re.findall(r"[a-z0-9]+", title.lower())):
+                continue
+            try:
+                duration = float(entry.get("duration"))
+            except (TypeError, ValueError):
+                continue
+            if duration < 60 or duration > 4 * 3600:
+                continue
+            try:
+                views = int(entry.get("view_count"))
+            except (TypeError, ValueError):
+                views = -1
+            seen_ids.add(vid)
+            hits.append({"id": vid, "views": views, "title": title, "because": query})
+        hits.sort(key=lambda item: item["views"], reverse=True)
+        per_query.append(hits)
+    ordered: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for hits, quota in zip(per_query, (6, 6)):
+        took = 0
+        for item in hits:
+            if item["id"] in seen:
+                continue
+            ordered.append(item)
+            seen.add(item["id"])
+            took += 1
+            if took >= quota:
+                break
+    hydrated = {
+        item["id"]: item
+        for item in youtube_stats([f"https://www.youtube.com/watch?v={item['id']}" for item in ordered])
+    }
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y%m%d")
+    items: list[dict[str, Any]] = []
+    for item in ordered:
+        stat = hydrated.get(item["id"])
+        if not stat:
+            continue
+        uploaded = str(stat.get("uploaded") or "")
+        if not uploaded or uploaded < cutoff:
+            continue
+        try:
+            duration = float(stat.get("duration"))
+        except (TypeError, ValueError):
+            duration = 0
+        if duration < 60 or duration > 4 * 3600:
+            continue
+        views = stat.get("views")
+        if views is None:
+            continue
+        shown = str(stat.get("title") or item["title"])
+        words = {
+            word for word in re.findall(r"[a-z0-9]+", str(item["because"]).lower())
+            if len(word) > 2 and word not in stops
+        }
+        if words and not words & set(re.findall(r"[a-z0-9]+", shown.lower())):
+            continue
+        likes = stat.get("likes")
+        comments = stat.get("comments")
+        engagement = None
+        if int(views) > 0 and (likes is not None or comments is not None):
+            engagement = round(((likes or 0) + (comments or 0)) / int(views), 4)
+        uploaded_iso = f"{uploaded[0:4]}-{uploaded[4:6]}-{uploaded[6:8]}" if len(uploaded) == 8 else uploaded
+        room = 5 if not queries or item["because"] == queries[0] else 3
+        if sum(1 for row in items if row["because"] == item["because"]) >= room:
+            continue
+        items.append({
+            "id": item["id"],
+            "url": f"https://www.youtube.com/watch?v={item['id']}",
+            "title": shown,
+            "views": int(views),
+            "likes": likes,
+            "comments": comments,
+            "engagement": engagement,
+            "uploaded": uploaded_iso,
+            "because": item["because"],
+        })
+        if len(items) >= limit:
+            break
+    based: list[dict[str, Any]] = []
+    for item in ranked:
+        if any(row["source_id"] == item["source_id"] for row in based):
+            continue
+        based.append({
+            "source_id": item["source_id"],
+            "source_title": item["source_title"],
+            "source_url": item["source_url"],
+            "short_title": item["short_title"],
+            "short_url": item["short_url"],
+            "short_views": item["short_views"],
+        })
+        if len(based) >= 2:
+            break
+    top = based[0] if based else None
+    if top and top["short_views"] is not None:
+        note = f"Top short has {int(top['short_views'])} views, cut from {top['source_title']}."
+    elif top:
+        note = f"Posted shorts have no view count yet. Matching {top['source_title']}."
+    else:
+        note = ""
+    if not items and not answered:
+        note = (note + " " if note else "") + "YouTube search did not answer."
+    elif not items:
+        note = (note + " " if note else "") + "No last-30-day videos with a view count matched that."
+    payload = {"ok": True, "items": items, "based_on": based, "note": note.strip()}
+    if answered or items:
+        SUGGEST_CACHE[niche.name] = (utc_now(), payload)
+    return payload
 
 
 def choose_layout(conn: sqlite3.Connection, niche: str) -> tuple[str, str]:
@@ -1737,29 +2014,32 @@ def cut_one(
         (niche.name,),
     ).fetchone()[0]
     status = "awaiting_approval" if posts_n < 3 else "rendered"
-    cur = conn.execute(
-        """
-        INSERT INTO shorts (
-            source_id, layout, start_sec, end_sec, path, sha256, audio_streams,
-            status, created_at, subject, effect, hook
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO shorts (
+                source_id, layout, start_sec, end_sec, path, sha256, audio_streams,
+                status, created_at, subject, effect, hook
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                source_id,
+                layout,
+                kept[0],
+                kept[1],
+                str(dest.relative_to(ROOT)),
+                digest,
+                audio_n,
+                status,
+                utc_now(),
+                subject,
+                effect,
+                hook_key,
+            ),
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            source_id,
-            layout,
-            kept[0],
-            kept[1],
-            str(dest.relative_to(ROOT)),
-            digest,
-            audio_n,
-            status,
-            utc_now(),
-            subject,
-            effect,
-            hook_key,
-        ),
-    )
+    except sqlite3.IntegrityError:
+        return None, effect, "duplicate window already cut"
     used.add((round(kept[0], 2), round(kept[1], 2)))
     more = False
     for a, b in windows:
@@ -2982,6 +3262,7 @@ def place_short(
     if not path.is_file():
         print(f"missing file for short {short_id}: {path}")
         return []
+    path = share.smaller_mp4(path)
     done: list[str] = []
     for name in required:
         if conn.execute(
@@ -3268,7 +3549,7 @@ def place_niche(conn: sqlite3.Connection, niche: Path, *, fill_if_low: bool = Tr
             """
             SELECT s.id FROM shorts s
             JOIN sources src ON src.id = s.source_id
-            WHERE src.niche = ? AND s.status = 'rendered'
+            WHERE src.niche = ? AND s.status IN ('rendered', 'awaiting_approval')
               AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.short_id = s.id)
             ORDER BY CASE WHEN s.queue_pos IS NULL THEN 1 ELSE 0 END, s.queue_pos, s.id
             LIMIT 1
@@ -3286,7 +3567,7 @@ def place_niche(conn: sqlite3.Connection, niche: Path, *, fill_if_low: bool = Tr
             ).fetchone()[0]
             summary = (
                 f"{niche.name}: cadence open ({today_n}/{posts_per_day}); "
-                f"no rendered short waiting; awaiting_approval={waiting}"
+                f"no short waiting; awaiting_approval={waiting}"
             )
         else:
             started = int(nxt["id"])
@@ -3330,7 +3611,7 @@ def place_niche(conn: sqlite3.Connection, niche: Path, *, fill_if_low: bool = Tr
 
 
 def cmd_place(args: argparse.Namespace) -> int:
-    """Post on cadence for one niche or every niche, then top up the buffer by one."""
+    """Post on cadence, release the lock, then fill until each buffer is full."""
     lock_path = ROOT / "nango" / "place.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     lock = lock_path.open("a")
@@ -3346,10 +3627,18 @@ def cmd_place(args: argparse.Namespace) -> int:
     if not niches:
         print('No niche folder. Pass --project "Aquarius Academy" or Gudasol.', file=sys.stderr)
         return 1
-    notes = [place_niche(conn, niche) for niche in niches]
-    summary = " | ".join(notes)
-    write_status(conn, summary)
-    print(summary)
+    try:
+        notes = [place_niche(conn, niche, fill_if_low=False) for niche in niches]
+        summary = " | ".join(notes)
+        write_status(conn, summary)
+        print(summary)
+    finally:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        lock.close()
+    for niche in niches:
+        cmd_fill(argparse.Namespace(
+            project=niche.name, all=True, count=None, source_id=None, note="",
+        ))
     return 0
 
 
@@ -3443,6 +3732,11 @@ def api_handle(method: str, path: str, body: dict[str, Any]) -> tuple[int, dict[
     conn = connect()
     if method == "GET" and path in ("/api/status", "/api/status/"):
         return 200, status_payload(conn)
+    if method == "GET" and path in ("/api/suggestions", "/api/suggestions/"):
+        niche = resolve_niche(str(body.get("project") or ""))
+        if not niche:
+            return 400, {"ok": False, "error": "unknown project"}
+        return 200, suggest_sources(conn, niche)
     if method == "GET" and path in ("/api/render", "/api/render/"):
         return 200, {
             "ok": True,
@@ -3719,13 +4013,13 @@ class DeskHandler(BaseHTTPRequestHandler):
         _send_json(self, 200, {"ok": True})
 
     def do_GET(self) -> None:  # noqa: N802
-        path = self.path.split("?", 1)[0]
+        path, _, query = self.path.partition("?")
         media = re.fullmatch(r"/api/media/(\d+)", path)
         try:
             if media:
                 self._serve_media(int(media.group(1)))
                 return
-            code, payload = api_handle("GET", path, {})
+            code, payload = api_handle("GET", path, dict(urllib.parse.parse_qsl(query)))
             _send_json(self, code, payload)
         except ConnectionError:
             return

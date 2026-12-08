@@ -92,6 +92,15 @@
   margin-top: 10px;
 }
 
+.desk__promo-rest {
+  margin-top: 12px;
+}
+
+.desk__promo-rest summary {
+  cursor: pointer;
+  color: var(--tetra-ink-dim);
+}
+
 .desk__tabs {
   display: flex;
   flex-wrap: wrap;
@@ -605,4 +614,38 @@ button.desk__day {
   margin: 0 0 8px;
   font-size: 15px;
   font-weight: 500;
+}
+
+.desk__ideas {
+  margin-top: 14px;
+}
+
+.desk__ideas ol {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.desk__ideas li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  margin-bottom: 6px;
+  border: 1px solid var(--tetra-glass-border);
+  background: var(--tetra-void);
+}
+
+.desk__ideas a {
+  flex: 1 0 180px;
+  min-width: 0;
+  color: var(--tetra-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desk__ideas .tetra-btn {
+  flex: none;
 }

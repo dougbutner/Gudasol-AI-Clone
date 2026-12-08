@@ -420,6 +420,42 @@ def youtube_same_title(client: Nango, cfg: dict[str, Any], title: str) -> dict[s
     return None
 
 
+def smaller_mp4(video: Path) -> Path:
+    """This Mac's ffmpeg has VideoToolbox only, and several hosts refuse a file over 70MB."""
+    size = video.stat().st_size
+    if size <= 70_000_000:
+        return video
+    shrunk = Path(tempfile.gettempdir()) / f"yt-{video.stem}.mp4"
+    try:
+        listed = subprocess.check_output(
+            ["ffmpeg", "-hide_banner", "-encoders"],
+            text=True,
+            stderr=subprocess.STDOUT,
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        listed = ""
+    codec = (
+        ["-c:v", "libx264", "-preset", "veryfast", "-b:v", "2200k", "-maxrate", "2500k", "-bufsize", "5000k"]
+        if "libx264" in listed
+        else ["-c:v", "h264_videotoolbox", "-b:v", "2200k"]
+    )
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-i", str(video),
+            *codec, "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
+            str(shrunk),
+        ],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if shrunk.is_file() and 0 < shrunk.stat().st_size < size:
+        print(f"upload file {size} -> {shrunk.stat().st_size}", flush=True)
+        return shrunk
+    print(f"upload file left at {size}", flush=True)
+    return video
+
+
 def publish_youtube(
     client: Nango,
     cfg: dict[str, Any],
@@ -429,7 +465,9 @@ def publish_youtube(
     tags: list[str],
     privacy: str,
 ) -> Any:
+    video = smaller_mp4(video)
     size = video.stat().st_size
+    print(f"youtube file {size} bytes", flush=True)
     body = {
         "snippet": {
             "title": title,
@@ -456,8 +494,13 @@ def publish_youtube(
         die(f"YouTube did not return an upload Location header (HTTP {status}).")
     parsed = urllib.parse.urlparse(location)
     if "googleapis.com" not in (parsed.netloc or ""):
-        path = parsed.path if parsed.path.startswith("/") else f"/{parsed.path}"
+        path = parsed.path or ""
+        if path.startswith("/proxy/"):
+            path = path[len("/proxy"):]
+        if not path.startswith("/"):
+            path = "/" + path
         location = "https://www.googleapis.com" + path + (f"?{parsed.query}" if parsed.query else "")
+    print(f"youtube upload host {urllib.parse.urlparse(location).netloc}", flush=True)
     try:
         with https_opener().open(
             urllib.request.Request(
