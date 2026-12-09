@@ -65,6 +65,7 @@ import hooks  # noqa: E402
 import make_shorts as shorts  # noqa: E402
 import post_copy  # noqa: E402
 import share_shorts as share  # noqa: E402
+import socialbee_webhook  # noqa: E402
 import promo  # noqa: E402
 import skool_promo  # noqa: E402
 
@@ -146,12 +147,14 @@ def read_env_file(path: Path) -> dict[str, str]:
 
 
 def load_project_env(niche: Path) -> None:
-    """Root .env for shared keys; niche/.env wins for YouTube and that project's Nango key."""
-    for key in (*YOUTUBE_ENV_KEYS, *NANGO_ENV_KEYS):
+    """Root .env for shared keys; niche/.env wins for YouTube, Nango, and SocialBee."""
+    for key in (*YOUTUBE_ENV_KEYS, *NANGO_ENV_KEYS, "SOCIALBEE_WEBHOOK_URL"):
         os.environ.pop(key, None)
     root_vars = read_env_file(ROOT / ".env")
     niche_vars = read_env_file(niche / ".env")
     for key, value in root_vars.items():
+        if key == "SOCIALBEE_WEBHOOK_URL":
+            continue
         if key in YOUTUBE_ENV_KEYS or key in NANGO_ENV_KEYS:
             os.environ[key] = value
         else:
@@ -3362,6 +3365,31 @@ def place_short(
         clear_post_error(conn, short_id, name)
         print(f"posted short {short_id} -> {name} {url or pid or 'ok'}")
         done.append(name)
+    if os.environ.get("SOCIALBEE_WEBHOOK_URL", "").strip():
+        if conn.execute(
+            "SELECT id FROM posts WHERE short_id = ? AND platform = ?",
+            (short_id, "socialbee"),
+        ).fetchone():
+            clear_post_error(conn, short_id, "socialbee")
+        else:
+            try:
+                title, description, tags = caption_for(conn, short_id, "facebook")
+                sent = socialbee_webhook.deliver(path, title, description, tags)
+                conn.execute(
+                    """
+                    INSERT INTO posts (short_id, platform, platform_id, url, caption, posted_at, channel_id, channel_title)
+                    VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)
+                    """,
+                    (short_id, "socialbee", None, sent.get("media_url"), title, utc_now()),
+                )
+                conn.execute("UPDATE shorts SET status = 'posted' WHERE id = ?", (short_id,))
+                conn.commit()
+                clear_post_error(conn, short_id, "socialbee")
+                print(f"posted short {short_id} -> socialbee")
+                done.append("socialbee")
+            except (Exception, SystemExit) as exc:
+                print(f"socialbee failed for short {short_id}: {exc}")
+                record_post_error(conn, short_id, "socialbee", str(exc))
     return done
 
 
@@ -3508,6 +3536,16 @@ def place_niche(conn: sqlite3.Connection, niche: Path, *, fill_if_low: bool = Tr
             for item in conn.execute("SELECT platform FROM posts WHERE short_id = ?", (row["short_id"],))
         }
         if any(name not in have for name in required):
+            open_id = int(row["short_id"])
+            break
+        if (
+            os.environ.get("SOCIALBEE_WEBHOOK_URL", "").strip()
+            and "socialbee" not in have
+            and conn.execute(
+                "SELECT 1 FROM post_errors WHERE short_id = ? AND platform = ?",
+                (row["short_id"], "socialbee"),
+            ).fetchone()
+        ):
             open_id = int(row["short_id"])
             break
     placed: list[str] = []

@@ -7,6 +7,7 @@ https://app.nango.dev, then put connection IDs in nango/connections.json.
   python3 tools/share_shorts.py platforms
   python3 tools/share_shorts.py status
   python3 tools/share_shorts.py share Shorts/clip.mp4 --to youtube,tiktok --title "Title"
+  python3 tools/share_shorts.py share Shorts/clip.mp4 --to youtube --socialbee --title "Title"
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+import socialbee_webhook
 
 try:
     import certifi
@@ -999,6 +1002,26 @@ def cmd_status(_: argparse.Namespace) -> None:
         print(f"  {name:12} {'ready' if cid else 'needs connection_id'}")
 
 
+def socialbee_fanout(
+    video: Path,
+    title: str,
+    description: str,
+    tags: list[str],
+    dry_run: bool,
+) -> None:
+    """Send one short to SocialBee. Failures are logged and do not stop publishing."""
+    try:
+        socialbee_webhook.deliver(
+            video if dry_run else smaller_mp4(video),
+            title,
+            description,
+            tags,
+            dry_run=dry_run,
+        )
+    except (Exception, SystemExit) as exc:
+        print(f"socialbee warning: {exc}", file=sys.stderr)
+
+
 def cmd_share(args: argparse.Namespace) -> None:
     video = Path(args.video).expanduser()
     if not video.is_file():
@@ -1020,51 +1043,60 @@ def cmd_share(args: argparse.Namespace) -> None:
     if args.aspect == "16:9":
         print("Letterboxing to 16:9…")
         work = letterbox_16x9(video)
+    load_env(ENV_PATH)
+    if args.socialbee:
+        socialbee_webhook.use_project_url(ROOT / "Aquarius Academy" / ".env")
+    socialbee = args.socialbee or bool(os.environ.get("SOCIALBEE_WEBHOOK_URL", "").strip())
     if args.dry_run:
         print(f"dry-run {work} -> {', '.join(names)}")
         print(f"title: {title}")
         print(f"description:\n{description}")
+        if socialbee:
+            socialbee_fanout(work, title, description, tags, True)
         return
-    load_env(ENV_PATH)
     tiktok_direct = bool(os.environ.get("TIKTOK_ACCESS_TOKEN", "").strip() or os.environ.get("TIKTOK_REFRESH_TOKEN", "").strip())
     needs_nango = any(not (n == "tiktok" and tiktok_direct) for n in names)
     client = nango_client() if needs_nango else None
     local = load_connections()
     results: dict[str, Any] = {}
-    for name in names:
-        meta = PLATFORMS[name]
-        if meta["public_url"] and not args.url:
-            print(f"skip {name}: needs --url (public HTTPS file the platform can fetch)")
-            continue
-        print(f"publishing {name}…")
-        try:
-            if name == "youtube":
-                cfg = require_cfg(local, name, client)
-                results[name] = publish_youtube(client, cfg, work, title, description, tags, args.privacy)
-            elif name == "tiktok" and tiktok_direct:
-                print("using TIKTOK_ACCESS_TOKEN from .env")
-                privacy = (local.get("tiktok") or {}).get("privacy_level") if isinstance(local.get("tiktok"), dict) else None
-                results[name] = publish_tiktok_direct(work, title, privacy or "SELF_ONLY")
-            elif name == "tiktok":
-                cfg = require_cfg(local, name, client)
-                results[name] = publish_tiktok(client, cfg, work, title)
-            elif name == "linkedin":
-                results[name] = publish_linkedin(client, cfg, work, title, description)
-            elif name == "instagram":
-                results[name] = publish_instagram(client, cfg, args.url, f"{title}\n\n{description}")
-            elif name == "facebook":
-                results[name] = publish_facebook(client, cfg, args.url, title, description)
-            elif name == "x":
-                results[name] = publish_x(client, cfg, args.url, title)
-            elif name == "pinterest":
-                results[name] = publish_pinterest(client, cfg, args.url, title, description)
-            elif name == "reddit":
-                cfg = require_cfg(local, name, client)
-                results[name] = publish_reddit(client, cfg, work, title)
-            print(json.dumps({name: results[name]}, default=str, indent=2)[:2000])
-        except Exception as exc:
-            results[name] = {"error": str(exc)}
-            print(f"  failed: {exc}")
+    try:
+        for name in names:
+            meta = PLATFORMS[name]
+            if meta["public_url"] and not args.url:
+                print(f"skip {name}: needs --url (public HTTPS file the platform can fetch)")
+                continue
+            print(f"publishing {name}…")
+            try:
+                if name == "youtube":
+                    cfg = require_cfg(local, name, client)
+                    results[name] = publish_youtube(client, cfg, work, title, description, tags, args.privacy)
+                elif name == "tiktok" and tiktok_direct:
+                    print("using TIKTOK_ACCESS_TOKEN from .env")
+                    privacy = (local.get("tiktok") or {}).get("privacy_level") if isinstance(local.get("tiktok"), dict) else None
+                    results[name] = publish_tiktok_direct(work, title, privacy or "SELF_ONLY")
+                elif name == "tiktok":
+                    cfg = require_cfg(local, name, client)
+                    results[name] = publish_tiktok(client, cfg, work, title)
+                elif name == "linkedin":
+                    results[name] = publish_linkedin(client, cfg, work, title, description)
+                elif name == "instagram":
+                    results[name] = publish_instagram(client, cfg, args.url, f"{title}\n\n{description}")
+                elif name == "facebook":
+                    results[name] = publish_facebook(client, cfg, args.url, title, description)
+                elif name == "x":
+                    results[name] = publish_x(client, cfg, args.url, title)
+                elif name == "pinterest":
+                    results[name] = publish_pinterest(client, cfg, args.url, title, description)
+                elif name == "reddit":
+                    cfg = require_cfg(local, name, client)
+                    results[name] = publish_reddit(client, cfg, work, title)
+                print(json.dumps({name: results[name]}, default=str, indent=2)[:2000])
+            except Exception as exc:
+                results[name] = {"error": str(exc)}
+                print(f"  failed: {exc}")
+    finally:
+        if socialbee:
+            socialbee_fanout(work, title, description, tags, False)
     log_dir = NANGO_DIR / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     out = log_dir / f"share-{video.stem}.json"
@@ -1087,6 +1119,7 @@ def main() -> None:
     share.add_argument("--privacy", default="public", choices=("public", "unlisted", "private"))
     share.add_argument("--url", help="Public HTTPS URL required by Instagram/Facebook/X/Pinterest")
     share.add_argument("--aspect", choices=("9:16", "16:9"), default="9:16")
+    share.add_argument("--socialbee", action="store_true", help="Also fan out to the Aquarius Academy SocialBee webhook")
     share.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     if args.cmd == "platforms":
