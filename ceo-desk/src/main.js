@@ -39,6 +39,8 @@ const state = {
   promoNotes: [],
   ideas: null,
   ideasLoading: "",
+  learn: null,
+  learnForm: null,
 }
 
 mountTetraChrome({
@@ -47,6 +49,7 @@ mountTetraChrome({
   nav: [
     { href: "#queue", label: "Queue" },
     { href: "#past", label: "Past" },
+    { href: "#learn", label: "Learn" },
     { href: "#skool", label: "Skool" },
     { href: "#promo", label: "Promo" },
     { href: "#settings", label: "Settings" },
@@ -55,6 +58,7 @@ mountTetraChrome({
   footer: [
     { href: "#queue", label: "Queue" },
     { href: "#past", label: "Past" },
+    { href: "#learn", label: "Learn" },
     { href: "#skool", label: "Skool" },
     { href: "#promo", label: "Promo" },
     { href: "#settings", label: "Settings" },
@@ -75,7 +79,7 @@ async function api(path, body) {
   const res = await fetch(path, opts)
   const data = await res.json().catch(() => ({}))
   if (!res.ok || data.ok === false) {
-    throw new Error(data.error || `request failed (${res.status})`)
+    throw new Error(data.error || data.note || `request failed (${res.status})`)
   }
   return data
 }
@@ -96,6 +100,15 @@ function esc(value) {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
+}
+
+function num(value) {
+  if (value === null || value === undefined || value === "") return "—"
+  const n = Number(value)
+  if (!Number.isFinite(n)) return "—"
+  if (Math.abs(n - Math.round(n)) < 0.001) return String(Math.round(n))
+  if (Math.abs(n) < 10) return n.toFixed(2)
+  return String(Math.round(n))
 }
 
 function count(n) {
@@ -228,7 +241,7 @@ function shortCard(short, nextId, queueIds) {
                           </div>`
                         : `<h3 class="desk__short-title desk__editable" data-act="edit" data-id="${short.id}">#${short.id} · ${esc(short.post_title || short.title || "untitled")}</h3>`
                     }
-                    <p class="desk__short-meta">${esc(short.status)} · ${esc(short.layout)} · ${esc(short.effect)} · ${esc(short.hook || "—")}${short.title ? ` · source ${esc(short.title)}` : ""}</p>
+                    <p class="desk__short-meta">${esc(short.status)} · ${esc(short.layout)} · ${esc(short.effect)} · ${esc(short.hook || "—")}${short.strategy ? ` · ${esc(short.strategy)}` : ""}${short.title ? ` · source ${esc(short.title)}` : ""}</p>
                   </div>
                   <div class="desk__actions">
                     ${short.status === "awaiting_approval" ? `<button class="tetra-btn" type="button" data-act="approve" data-id="${short.id}" ${state.busy ? "disabled" : ""}>Approve</button>` : ""}
@@ -277,8 +290,22 @@ function render() {
       dest: [...app.querySelectorAll('input[name="dest"]:checked')].map((el) => el.value),
     }
   }
+  if (app.querySelector("#learn_url") || app.querySelector("#learn_test")) {
+    state.learnForm = {
+      url: app.querySelector("#learn_url")?.value || "",
+      test: app.querySelector("#learn_test")?.value || "20",
+      rot: app.querySelector("#learn_rot")?.value || "0",
+      lessons: Object.fromEntries(
+        [...app.querySelectorAll("[data-lesson]")].map((el) => [el.getAttribute("data-lesson"), el.value]),
+      ),
+    }
+  }
   if (state.clearUrls && state.form) state.form.urls = ""
   state.clearUrls = false
+  if (location.hash === "#learn") {
+    renderLearn()
+    return
+  }
   if (location.hash === "#skool") {
     renderSkool()
     return
@@ -820,16 +847,215 @@ function renderPromo() {
   }
 }
 
+function nicheTabs(active) {
+  const niches = state.status?.niches || []
+  return `<div class="desk__tabs" role="tablist">${niches
+    .map(
+      (n) => `<button class="desk__tab ${n.name === active ? "is-active" : ""}" type="button" data-niche="${esc(n.name)}">${esc(n.name)}</button>`,
+    )
+    .join("")}</div>`
+}
+
+function studyCard(row) {
+  const back = row.status === "skipped"
+  return `
+    <article class="desk__short">
+      <h3 class="desk__short-title">${esc(row.multiplier ?? "—")}× ${esc(row.title || row.youtube_id)}</h3>
+      <p class="desk__short-meta">${esc(row.channel || "channel")} · ${esc(row.status)} · ${count(row.views)} views · ${count(row.likes)} likes · median ${count(row.median_views)} · ${esc(row.term || "")}</p>
+      <p class="desk__short-meta"><a href="${esc(row.url)}" target="_blank" rel="noreferrer">${esc(row.url)}</a></p>
+      ${
+        row.status === "learned"
+          ? `<p class="desk__short-meta">Strategy ${esc(row.strategy_slug || "")}</p>`
+          : `<div class="desk__actions">
+              ${row.status === "learn" ? `<p class="desk__short-meta">Queued to learn</p>` : `<button class="tetra-btn" type="button" data-act="learn-mark" data-id="${row.id}" data-status="learn" ${state.busy ? "disabled" : ""}>Learn</button>`}
+              <button class="tetra-btn" type="button" data-act="learn-mark" data-id="${row.id}" data-status="${back ? "found" : "skipped"}" ${state.busy ? "disabled" : ""}>${back ? "Put back" : "Skip"}</button>
+            </div>`
+      }
+    </article>`
+}
+
+function strategyCard(row) {
+  const lesson = state.learnForm?.lessons?.[row.slug]
+  const value = lesson === undefined ? row.lesson || "" : lesson
+  return `
+    <article class="desk__short">
+      <h3 class="desk__short-title">${esc(row.name)} · ${esc(row.pool)}</h3>
+      <p class="desk__short-meta">${esc(row.source_kind || "strategy")} · ${esc(row.moviepy_hint || "none")} · ${row.samples || 0} reads · views ${num(row.median_views)} · likes ${num(row.median_likes)} · likes/views ${num(row.likes_per_view)} · watch ${num(row.avg_view_sec)}</p>
+      <p>${esc(row.techniques || "")}</p>
+      ${row.source_url ? `<p class="desk__short-meta"><a href="${esc(row.source_url)}" target="_blank" rel="noreferrer">${esc(row.source_url)}</a></p>` : ""}
+      <div class="desk__field-block">
+        <label for="lesson_${esc(row.slug)}">Lesson</label>
+        <input id="lesson_${esc(row.slug)}" data-lesson="${esc(row.slug)}" value="${esc(value)}" />
+      </div>
+      <div class="desk__actions">
+        ${["draft", "testing", "rotation", "retired"]
+          .map(
+            (pool) => `<button class="tetra-btn" type="button" data-act="learn-pool" data-slug="${esc(row.slug)}" data-pool="${pool}" ${state.busy || row.pool === pool ? "disabled" : ""}>${esc(pool)}</button>`,
+          )
+          .join("")}
+      </div>
+    </article>`
+}
+
+function renderLearn() {
+  const y = window.scrollY
+  const niche = currentNiche()
+  const data = state.learn
+  const form = state.learnForm || {}
+  if (!niche || !data || data.niche !== niche.name) {
+    app.innerHTML = `
+      <div class="desk__field" aria-hidden="true"></div>
+      <p class="eyebrow">CEO desk</p>
+      <h1>Learn</h1>
+      ${niche ? nicheTabs(niche.name) : ""}
+      <p class="desk__lede">${niche ? "Loading strategies." : "Waiting for the local API on port 8765."}</p>
+      ${state.message ? `<p class="desk__msg ${state.bad ? "is-bad" : ""}">${esc(state.message)}</p>` : ""}
+      <button class="tetra-btn" type="button" data-act="learn-refresh" ${state.busy ? "disabled" : ""}>Refresh</button>
+    `
+    bind()
+    if (state.jump) {
+      state.jump = false
+    } else {
+      window.scrollTo(0, y)
+    }
+    return
+  }
+  const study = data.study || []
+  const queued = study.filter((row) => row.status === "learn")
+  const found = study.filter((row) => row.status === "found")
+  const learned = study.filter((row) => row.status === "learned")
+  const skipped = study.filter((row) => row.status === "skipped")
+  app.innerHTML = `
+    <div class="desk__field" aria-hidden="true"></div>
+    <header class="desk__hero">
+      <p class="eyebrow">CEO desk</p>
+      <h1>Learn</h1>
+      <p class="desk__lede">
+        The current short still renders first. A strategy is a bottom card on that file,
+        and only on the chips below. Drafts stay off the quota until you move them to testing.
+      </p>
+    </header>
+    ${nicheTabs(niche.name)}
+    ${state.message ? `<p class="desk__msg ${state.bad ? "is-bad" : ""}">${esc(state.message)}</p>` : ""}
+    <section class="desk__panel" id="learn">
+      <h2>Next 10</h2>
+      <p class="desk__short-meta">The first chip is the next short. An empty pool stays on the current render. Testing is ${esc(data.test_percent)}% and rotation is ${esc(data.rotation_percent)}%.</p>
+      <div class="desk__tags">${(data.next || []).map((name) => {
+        const missing = name === "testing" && !(data.strategies || []).some((row) => row.pool === "testing")
+        const missingRot = name === "rotation" && !(data.strategies || []).some((row) => row.pool === "rotation")
+        const label = missing || missingRot ? `${name} · current` : name
+        return `<span class="desk__tag">${esc(label)}</span>`
+      }).join("")}</div>
+      <div class="desk__row">
+        <div class="desk__field-block">
+          <label for="learn_test">Testing %</label>
+          <input id="learn_test" type="number" min="0" max="100" value="${esc(form.test ?? data.test_percent ?? 20)}" />
+        </div>
+        <div class="desk__field-block">
+          <label for="learn_rot">Rotation %</label>
+          <input id="learn_rot" type="number" min="0" max="100" value="${esc(form.rot ?? data.rotation_percent ?? 0)}" />
+        </div>
+      </div>
+      <div class="desk__actions">
+        <button class="tetra-btn" type="button" data-act="learn-save" ${state.busy ? "disabled" : ""}>Save percents</button>
+        <button class="tetra-btn" type="button" data-act="learn-refresh" ${state.busy ? "disabled" : ""}>Refresh</button>
+        <button class="tetra-btn" type="button" data-act="learn-sheet" ${state.busy ? "disabled" : ""}>Update sheet</button>
+      </div>
+      <p class="desk__short-meta">${data.sheet_ready ? "A sheet id is set for this niche." : "Set STRATEGY_SHEET_ID and GOOGLE_APPLICATION_CREDENTIALS in this niche’s .env to mirror Strategies and Study."}</p>
+    </section>
+    <section class="desk__panel">
+      <h2>Results</h2>
+      <p class="desk__short-meta">Latest YouTube read, at least 24 hours after posting. Watch time stays blank until Analytics returns it.</p>
+      ${(data.suggestions || []).map((line) => `<p>${esc(line)}</p>`).join("")}
+      ${(data.results || [])
+        .map(
+          (row) => `<p class="desk__short-meta">${esc(row.label)} · ${row.samples} reads · views ${num(row.median_views)} · likes ${num(row.median_likes)} · likes/views ${num(row.likes_per_view)} · watch ${num(row.avg_view_sec)}</p>`,
+        )
+        .join("") || `<p class="desk__empty">No 24-hour reads yet.</p>`}
+    </section>
+    <section class="desk__panel">
+      <h2>Strategies</h2>
+      <p class="desk__short-meta">Move a draft to testing to enter the quota. Rotation is the share you keep after it proves out. The moviepy hint does not change the effect.</p>
+      ${(data.strategies || []).length ? (data.strategies || []).map((row) => strategyCard(row)).join("") : `<p class="desk__empty">No strategies yet. Paste a video, or save a catalog block as a draft.</p>`}
+    </section>
+    <section class="desk__panel">
+      <h2>Paste a video</h2>
+      <p class="desk__short-meta">The file is measured for cuts and frame size, then deleted. The draft is a card, not a copy of the video.</p>
+      <div class="desk__field-block">
+        <label for="learn_url">YouTube URL</label>
+        <input id="learn_url" value="${esc(form.url || "")}" placeholder="https://www.youtube.com/watch?v=..." />
+      </div>
+      <div class="desk__actions">
+        <button class="tetra-btn" type="button" data-act="learn-paste" ${state.busy ? "disabled" : ""}>Measure</button>
+        <button class="tetra-btn" type="button" data-act="learn-pull" ${state.busy ? "disabled" : ""}>Learn queued</button>
+      </div>
+    </section>
+    <section class="desk__panel">
+      <h2>Outliers to study</h2>
+      <p class="desk__short-meta">Pass 1 lists Shorts at least twice their own channel’s median. Nothing downloads until you press Learn, then Learn queued.</p>
+      <div class="desk__actions">
+        <button class="tetra-btn" type="button" data-act="learn-find" ${state.busy ? "disabled" : ""}>Find outliers</button>
+      </div>
+      ${queued.length ? `<h3>Queued</h3>${queued.map((row) => studyCard(row)).join("")}` : ""}
+      ${found.length ? found.map((row) => studyCard(row)).join("") : `<p class="desk__empty">No outliers yet.</p>`}
+      ${learned.length ? `<h3>Learned</h3>${learned.map((row) => studyCard(row)).join("")}` : ""}
+      ${skipped.length ? `<h3>Skipped</h3>${skipped.map((row) => studyCard(row)).join("")}` : ""}
+    </section>
+    <section class="desk__panel">
+      <h2>HyperFrames on this Mac</h2>
+      <p class="desk__short-meta">${esc(data.inventory_note || "Installed skills and catalog blocks. Browsing does not install them.")}${data.inventory_at ? ` Read ${esc(data.inventory_at)}.` : ""}</p>
+      <div class="desk__actions">
+        <button class="tetra-btn" type="button" data-act="learn-inventory" ${state.busy ? "disabled" : ""}>Refresh inventory</button>
+      </div>
+      <h3>Skills</h3>
+      <div class="desk__tags">${(data.skills || []).length ? data.skills.map((row) => `<span class="desk__tag">${esc(row.title || row.name)}</span>`).join("") : `<span class="desk__tag">none read yet</span>`}</div>
+      <h3>Catalog</h3>
+      ${(data.catalog || [])
+        .map(
+          (row) => `<article class="desk__short">
+            <h3 class="desk__short-title">${esc(row.title || row.name)}</h3>
+            <p class="desk__short-meta">${esc(row.description || "")}</p>
+            <button class="tetra-btn" type="button" data-act="learn-block" data-name="${esc(row.name)}" data-title="${esc(row.title || row.name)}" data-description="${esc(row.description || "")}" ${state.busy ? "disabled" : ""}>Save as draft</button>
+          </article>`,
+        )
+        .join("") || `<p class="desk__empty">Refresh inventory to list catalog blocks.</p>`}
+    </section>
+  `
+  bind()
+  if (state.jump) {
+    state.jump = false
+    const target = location.hash ? document.querySelector(location.hash) : null
+    if (target) target.scrollIntoView()
+  } else {
+    window.scrollTo(0, y)
+  }
+}
+
 function bind() {
   app.querySelectorAll("[data-niche]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.niche = btn.getAttribute("data-niche")
       state.form = null
+      state.learn = null
       state.ideas = null
       state.ideasLoading = ""
       state.editId = 0
       state.copy = null
       render()
+      if (location.hash === "#learn") {
+        const name = state.niche
+        api(`/api/learn?project=${encodeURIComponent(name)}`)
+          .then((data) => {
+            if (state.niche === name) {
+              state.learn = data
+              render()
+            }
+          })
+          .catch((err) => {
+            setMsg(String(err.message || err), true)
+            render()
+          })
+      }
     })
   })
   app.querySelectorAll("[data-act]").forEach((btn) => {
@@ -1035,6 +1261,13 @@ async function onAction(act, btn) {
     title: app.querySelector("#edit_title")?.value || "",
     description: app.querySelector("#edit_description")?.value || "",
     tagsText: app.querySelector("#edit_tags")?.value || "",
+    learnUrl: app.querySelector("#learn_url")?.value || "",
+    learnTest: app.querySelector("#learn_test")?.value ?? "",
+    learnRot: app.querySelector("#learn_rot")?.value ?? "",
+    learnLesson: (() => {
+      const slug = btn.getAttribute("data-slug") || ""
+      return slug ? app.querySelector(`[data-lesson="${slug}"]`)?.value || "" : ""
+    })(),
   }
   const promoBody = act === "promo-save" ? app.querySelector("#promo_body")?.value || "" : ""
   const promoNote = act === "promo-again" ? (app.querySelector("#promo_note")?.value || "").trim() : ""
@@ -1232,8 +1465,66 @@ async function onAction(act, btn) {
     } else if (act === "promo-dismiss") {
       const data = await api("/api/promo/dismiss", { id: Number(btn.getAttribute("data-id") || 0) })
       state.promo = data.promo
-      if (state.promoEdit.startsWith(`${btn.getAttribute("data-id")}:`)) state.promoEdit = ""
+      if (state.promoEdit.startsWith(`${btn.getAttribute("data-id")}:`))       state.promoEdit = ""
       setMsg("Dismissed.")
+    } else if (act === "learn-refresh") {
+      state.learn = await api(`/api/learn?project=${encodeURIComponent(niche.name)}`)
+      setMsg("Learn refreshed.")
+    } else if (act === "learn-save") {
+      const data = await api("/api/learn/settings", {
+        project: niche.name,
+        test_percent: Number(draft.learnTest),
+        rotation_percent: Number(draft.learnRot),
+      })
+      state.learn = data.learn
+      state.learnForm = null
+      setMsg("Percents saved.")
+    } else if (act === "learn-find") {
+      const data = await api("/api/learn/find", { project: niche.name })
+      state.learn = data.learn
+      setMsg(data.note || "Outliers updated.")
+    } else if (act === "learn-paste") {
+      const data = await api("/api/learn/paste", { project: niche.name, url: draft.learnUrl })
+      state.learn = data.learn
+      state.learnForm = { ...(state.learnForm || {}), url: "" }
+      setMsg(data.slug ? `Draft ${data.slug} saved.` : "Measured.")
+    } else if (act === "learn-pull") {
+      const data = await api("/api/learn/pull", { project: niche.name })
+      state.learn = data.learn
+      setMsg(data.note || "Queued videos measured.")
+    } else if (act === "learn-mark") {
+      const data = await api("/api/learn/mark", {
+        project: niche.name,
+        id: Number(btn.getAttribute("data-id") || 0),
+        status: btn.getAttribute("data-status") || "",
+      })
+      state.learn = data.learn
+      setMsg("Study list updated.")
+    } else if (act === "learn-pool") {
+      const data = await api("/api/learn/pool", {
+        project: niche.name,
+        slug: btn.getAttribute("data-slug") || "",
+        pool: btn.getAttribute("data-pool") || "",
+        lesson: draft.learnLesson,
+      })
+      state.learn = data.learn
+      setMsg(data.note || "Strategy updated.")
+    } else if (act === "learn-sheet") {
+      const data = await api("/api/learn/sheet", { project: niche.name })
+      state.learn = data.learn
+      setMsg(data.note || "Sheet updated.", !data.ok)
+    } else if (act === "learn-inventory") {
+      state.learn = await api("/api/learn/inventory", { project: niche.name })
+      setMsg(state.learn.inventory_note || "Inventory refreshed.", Boolean(state.learn.inventory_note && !(state.learn.skills || []).length && !(state.learn.catalog || []).length))
+    } else if (act === "learn-block") {
+      const data = await api("/api/learn/block", {
+        project: niche.name,
+        name: btn.getAttribute("data-name") || "",
+        title: btn.getAttribute("data-title") || "",
+        description: btn.getAttribute("data-description") || "",
+      })
+      state.learn = data.learn
+      setMsg(data.slug ? `Draft ${data.slug} saved.` : "Draft saved.")
     }
   } catch (err) {
     const text = String(err.message || err)
@@ -1276,6 +1567,13 @@ async function load() {
       /* Promo page can refresh on its own */
     }
   }
+  if (location.hash === "#learn" && state.niche) {
+    try {
+      state.learn = await api(`/api/learn?project=${encodeURIComponent(state.niche)}`)
+    } catch {
+      /* Learn page can refresh on its own */
+    }
+  }
 }
 
 window.addEventListener("hashchange", () => {
@@ -1296,6 +1594,23 @@ window.addEventListener("hashchange", () => {
     api("/api/promo")
       .then((data) => {
         state.promo = data
+        render()
+      })
+      .catch((err) => {
+        setMsg(String(err.message || err), true)
+        render()
+      })
+    return
+  }
+  if (location.hash === "#learn") {
+    const name = currentNiche()?.name || state.niche
+    if (!name) {
+      render()
+      return
+    }
+    api(`/api/learn?project=${encodeURIComponent(name)}`)
+      .then((data) => {
+        state.learn = data
         render()
       })
       .catch((err) => {

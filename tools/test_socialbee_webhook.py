@@ -124,6 +124,31 @@ class WebhookTests(unittest.TestCase):
 
 
 class FanoutTests(unittest.TestCase):
+    def test_root_env_cannot_install_webhook(self) -> None:
+        import share_shorts
+
+        saved_hook = os.environ.pop("SOCIALBEE_WEBHOOK_URL", None)
+        saved_host = os.environ.pop("NANGO_HOST", None)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / ".env"
+                path.write_text(
+                    "SOCIALBEE_WEBHOOK_URL=https://root.example/hook\nNANGO_HOST=https://api.nango.dev\n",
+                    encoding="utf-8",
+                )
+                share_shorts.load_env(path)
+                self.assertFalse(os.environ.get("SOCIALBEE_WEBHOOK_URL", "").strip())
+                self.assertEqual(os.environ.get("NANGO_HOST"), "https://api.nango.dev")
+        finally:
+            if saved_hook is None:
+                os.environ.pop("SOCIALBEE_WEBHOOK_URL", None)
+            else:
+                os.environ["SOCIALBEE_WEBHOOK_URL"] = saved_hook
+            if saved_host is None:
+                os.environ.pop("NANGO_HOST", None)
+            else:
+                os.environ["NANGO_HOST"] = saved_host
+
     def test_share_fanout_swallows_webhook_errors(self) -> None:
         import share_shorts
 

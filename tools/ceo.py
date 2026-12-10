@@ -16,6 +16,8 @@
   python3 tools/ceo.py place
   python3 tools/ceo.py place --project "Aquarius Academy"
   python3 tools/ceo.py serve
+  python3 tools/ceo.py learn --project Gudasol
+  python3 tools/ceo.py learn --project Gudasol --url "https://youtu.be/..."
 
 Each niche folder has its own .env (YouTube channel). Shared keys may live in
 the repo-root .env. Memory lives in data/ceo.sqlite and tracks many projects
@@ -68,6 +70,7 @@ import share_shorts as share  # noqa: E402
 import socialbee_webhook  # noqa: E402
 import promo  # noqa: E402
 import skool_promo  # noqa: E402
+import strategies  # noqa: E402
 
 DATA = ROOT / "data"
 DB_PATH = DATA / "ceo.sqlite"
@@ -304,6 +307,7 @@ def migrate(conn: sqlite3.Connection) -> None:
             """,
             (slug, fx_name, params, note),
         )
+    strategies.ensure(conn)
     conn.commit()
 
 
@@ -933,6 +937,33 @@ def youtube_api(niche: Path, path: str, params: dict[str, str]) -> dict[str, Any
     except (Exception, SystemExit):
         return None
     return body if isinstance(body, dict) else None
+
+
+def youtube_analytics(niche: Path, video_id: str) -> tuple[float | None, float | None]:
+    """Average view duration for our own video. Empty when Analytics is not authorized."""
+    load_project_env(niche)
+    local = share.load_connections(niche)
+    cfg = local.get("youtube") if isinstance(local.get("youtube"), dict) else {}
+    connection = str(cfg.get("connection_id") or "").strip()
+    if not connection or not re.fullmatch(r"[\w-]{11}", video_id):
+        return None, None
+    try:
+        body = share.nango_client().proxy(
+            "GET",
+            str(cfg.get("integration_id") or "youtube"),
+            connection,
+            "/youtubeanalytics/v2/reports",
+            params={
+                "ids": "channel==MINE",
+                "startDate": "2006-01-01",
+                "endDate": datetime.now(timezone.utc).date().isoformat(),
+                "metrics": "averageViewDuration,averageViewPercentage",
+                "filters": f"video=={video_id}",
+            },
+        )[2]
+    except (Exception, SystemExit):
+        return None, None
+    return strategies.watch_pair(body)
 
 
 def parse_terms(path: Path) -> dict[str, Any]:
@@ -1603,12 +1634,15 @@ def read_stats(conn: sqlite3.Connection, niche: Path) -> int:
         views = int(stats["viewCount"]) if "viewCount" in stats else None
         likes = int(stats["likeCount"]) if "likeCount" in stats else None
         comments = int(stats["commentCount"]) if "commentCount" in stats else None
+        watch_sec, watch_pct = youtube_analytics(niche, str(row["platform_id"]))
         conn.execute(
             """
-            INSERT INTO reads (post_id, read_at, views, likes, comments, shares, stuck)
-            VALUES (?, ?, ?, ?, ?, NULL, 0)
+            INSERT INTO reads (
+                post_id, read_at, views, likes, comments, shares, stuck, avg_view_sec, avg_view_pct
+            )
+            VALUES (?, ?, ?, ?, ?, NULL, 0, ?, ?)
             """,
-            (row["id"], utc_now(), views, likes, comments),
+            (row["id"], utc_now(), views, likes, comments, watch_sec, watch_pct),
         )
         count += 1
     conn.commit()
@@ -1916,6 +1950,8 @@ def cut_one(
             n = max(n, int(found.group(1)) + 1)
     effect = fxcat.CONTROL_SLUG
     effect_reason = "none"
+    strategy_slug = ""
+    strategy_note = ""
     hook_key = ""
     clip_url = None
     clip_path = None
@@ -1989,6 +2025,24 @@ def cut_one(
                     "clip": clip_path if kind == "viral" else None,
                 },
             )
+            try:
+                strategy_slug, strategy_note = strategies.assign(conn, niche.name)
+                if strategy_slug:
+                    if RENDER["on"]:
+                        mark_render(0.96, f"🎬 {title} · strategy")
+                    burned, why = strategies.burn(
+                        dest, strategies.template_dir(niche.name, strategy_slug),
+                    )
+                    if burned:
+                        strategy_note = f"{strategy_note}; {why}"
+                    else:
+                        print(f"strategy left off {strategy_slug}: {why}")
+                        strategy_note = f"{strategy_note}; left off: {why}"
+                        strategy_slug = ""
+            except Exception as exc:
+                print(f"strategy skipped: {exc}", file=sys.stderr)
+                strategy_slug = ""
+                strategy_note = f"strategy skipped: {exc}"
         except Exception as exc:
             print(f"render failed: {exc}", file=sys.stderr)
             return None, effect, f"render failed: {exc}"
@@ -2002,7 +2056,8 @@ def cut_one(
             hooks.drop(clip_path)
         print(
             f"rendered {dest.name} {plan.summary()} effect={effect} hook={hook_key} "
-            f"({hook_reason}) cues={len(section_cues)} subject_chars={len(subject)}"
+            f"strategy={strategy_slug or 'current'} ({hook_reason}) "
+            f"cues={len(section_cues)} subject_chars={len(subject)}"
         )
     frames = shorts.extract_qa_frames(dest, out_dir / f".qa-{dest.stem}")
     audio_n = shorts.audio_stream_count(dest)
@@ -2022,9 +2077,9 @@ def cut_one(
             """
             INSERT INTO shorts (
                 source_id, layout, start_sec, end_sec, path, sha256, audio_streams,
-                status, created_at, subject, effect, hook
+                status, created_at, subject, effect, hook, strategy
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 source_id,
@@ -2039,6 +2094,7 @@ def cut_one(
                 subject,
                 effect,
                 hook_key,
+                strategy_slug or None,
             ),
         )
     except sqlite3.IntegrityError:
@@ -2082,6 +2138,22 @@ def cut_one(
     if RENDER["on"]:
         mark_render(1.0, f"🎬 {title} · done")
     ensure_copy(conn, short_id)
+    conn.execute(
+        """
+        INSERT INTO decisions (decided_at, niche, layout, term, reason, effect, strategy)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            utc_now(),
+            niche.name,
+            layout,
+            None,
+            strategy_note or "current render",
+            effect,
+            strategy_slug or None,
+        ),
+    )
+    conn.commit()
     print("qa frames:", ", ".join(str(p.relative_to(ROOT)) for p in frames))
     print(f"audio streams: {audio_n}")
     return short_id, effect, effect_reason
@@ -2681,7 +2753,7 @@ def status_payload(conn: sqlite3.Connection) -> dict[str, Any]:
         shorts_out: list[dict[str, Any]] = []
         for row in conn.execute(
             """
-            SELECT s.id, s.status, s.layout, s.effect, s.hook, s.path, s.created_at,
+            SELECT s.id, s.status, s.layout, s.effect, s.hook, s.strategy, s.path, s.created_at,
                    s.subject, s.post_title, s.post_description, s.post_tags, s.queue_pos,
                    src.title, src.url, src.youtube_id
             FROM shorts s
@@ -2707,7 +2779,7 @@ def status_payload(conn: sqlite3.Connection) -> dict[str, Any]:
                 ensure_copy(conn, int(row["id"]))
                 row = conn.execute(
                     """
-                    SELECT s.id, s.status, s.layout, s.effect, s.hook, s.path, s.created_at,
+                    SELECT s.id, s.status, s.layout, s.effect, s.hook, s.strategy, s.path, s.created_at,
                            s.subject, s.post_title, s.post_description, s.post_tags, s.queue_pos,
                            src.title, src.url, src.youtube_id
                     FROM shorts s JOIN sources src ON src.id = s.source_id
@@ -2765,6 +2837,7 @@ def status_payload(conn: sqlite3.Connection) -> dict[str, Any]:
                     "layout": row["layout"],
                     "effect": row["effect"] or "none",
                     "hook": row["hook"] or "",
+                    "strategy": row["strategy"] or "",
                     "path": row["path"],
                     "title": row["title"],
                     "source_url": row["url"],
@@ -2860,7 +2933,11 @@ def cmd_review(args: argparse.Namespace) -> int:
         upsert_project(conn, path)
         note = review_effects(conn, path.name)
         hook_note = review_hooks(conn, path.name)
-        notes.append(f"{path.name}: {note} | hooks: {hook_note}")
+        try:
+            study_note = refresh_study(conn, path)
+        except Exception as exc:
+            study_note = f"study skipped: {exc}"
+        notes.append(f"{path.name}: {note} | hooks: {hook_note} | {study_note}")
         print(notes[-1])
     write_status(conn, "Effect and hook review: " + " | ".join(notes))
     return 0
@@ -3385,7 +3462,7 @@ def place_short(
                 conn.execute("UPDATE shorts SET status = 'posted' WHERE id = ?", (short_id,))
                 conn.commit()
                 clear_post_error(conn, short_id, "socialbee")
-                print(f"posted short {short_id} -> socialbee")
+                print(f"short {short_id} accepted by Make for socialbee")
                 done.append("socialbee")
             except (Exception, SystemExit) as exc:
                 print(f"socialbee failed for short {short_id}: {exc}")
@@ -3473,6 +3550,53 @@ def publishable_destinations(
     return required, client, local, notes
 
 
+def refresh_study(conn: sqlite3.Connection, niche: Path, force: bool = False) -> str:
+    """Pass 1: score this channel and a few others. Does not download."""
+    load_project_env(niche)
+    doc = parse_terms(niche / "search-terms.md")
+    project = conn.execute(
+        "SELECT channel_id, channel_title FROM projects WHERE slug = ?",
+        (niche.name,),
+    ).fetchone()
+    own: list[dict[str, Any]] = []
+    for row in conn.execute(
+        """
+        SELECT p.platform_id, p.posted_at, p.url, s.post_title, s.start_sec, s.end_sec,
+               r.views, r.likes
+        FROM posts p
+        JOIN shorts s ON s.id = p.short_id
+        JOIN sources src ON src.id = s.source_id
+        LEFT JOIN reads r ON r.id = (
+            SELECT id FROM reads WHERE post_id = p.id ORDER BY read_at DESC LIMIT 1
+        )
+        WHERE src.niche = ? AND p.platform = 'youtube' AND p.platform_id IS NOT NULL
+        """,
+        (niche.name,),
+    ):
+        own.append({
+            "id": row["platform_id"],
+            "title": row["post_title"] or "",
+            "views": row["views"],
+            "likes": row["likes"],
+            "uploaded": row["posted_at"],
+            "duration": max(1.0, float(row["end_sec"] or 0) - float(row["start_sec"] or 0)),
+            "url": row["url"] or f"https://www.youtube.com/shorts/{row['platform_id']}",
+            "is_short": True,
+            "channel": project["channel_title"] if project else "",
+            "channel_id": project["channel_id"] if project else "",
+        })
+    note = strategies.discover(
+        conn,
+        niche.name,
+        doc["terms"],
+        own,
+        force=force,
+        own_channel_id=(project["channel_id"] if project and project["channel_id"] else ""),
+    )
+    sheet = strategies.sync_sheet(conn, niche.name)
+    return f"{note}. {sheet.get('note') or ''}".strip()
+
+
 def fill_one(
     conn: sqlite3.Connection,
     niche: Path,
@@ -3488,6 +3612,11 @@ def fill_one(
         print(f"effect review: {review_effects(conn, niche.name)}")
     if needs_hook_review(conn, niche.name):
         print(f"hook review: {review_hooks(conn, niche.name)}")
+    if strategies.due(conn, niche.name):
+        try:
+            print(f"study: {refresh_study(conn, niche)}")
+        except Exception as exc:
+            print(f"study find skipped: {exc}", file=sys.stderr)
     layout, reason = choose_layout(conn, niche.name)
     term = next_term(conn, niche.name, terms_doc["terms"])
     conn.execute(
@@ -3740,6 +3869,10 @@ def cmd_hooks(args: argparse.Namespace) -> int:
     print(f"saved {saved}; removed {removed} used files")
     write_status(conn, f"Hook download: saved {saved}, removed {removed} used files.")
     return 0 if saved or notes else 1
+
+
+def learn_download(url: str, dest: Path) -> bool:
+    return download_source(url, dest, (0.0, 60.0))
 
 
 def _json_body(handler: BaseHTTPRequestHandler) -> dict[str, Any]:
@@ -4032,6 +4165,93 @@ def api_handle(method: str, path: str, body: dict[str, Any]) -> tuple[int, dict[
         if note:
             return 400, {"ok": False, "error": note, "promo": promo.payload(connect())}
         return 200, {"ok": True, "promo": promo.payload(connect())}
+    if path.startswith("/api/learn"):
+        niche = resolve_niche(str(body.get("project") or ""))
+        if not niche:
+            return 400, {"ok": False, "error": "unknown project"}
+        load_project_env(niche)
+        if method == "GET" and path in ("/api/learn", "/api/learn/"):
+            return 200, strategies.payload(conn, niche.name)
+        if method == "POST" and path in ("/api/learn/settings", "/api/learn/settings/"):
+            try:
+                saved = strategies.set_percents(
+                    conn, niche.name, body.get("test_percent", 20), body.get("rotation_percent", 0),
+                )
+            except (TypeError, ValueError):
+                return 400, {"ok": False, "error": "percents must be numbers"}
+            return 200, {"ok": True, "settings": saved, "learn": strategies.payload(conn, niche.name)}
+        if method == "POST" and path in ("/api/learn/pool", "/api/learn/pool/"):
+            lesson = body.get("lesson")
+            note = strategies.set_pool(
+                conn,
+                niche.name,
+                str(body.get("slug") or ""),
+                str(body.get("pool") or ""),
+                None if lesson is None else str(lesson),
+            )
+            if note:
+                return 400, {"ok": False, "error": note, "learn": strategies.payload(conn, niche.name)}
+            sheet = strategies.sync_sheet(conn, niche.name)
+            return 200, {"ok": True, "note": sheet.get("note") or "", "learn": strategies.payload(conn, niche.name)}
+        if method == "POST" and path in ("/api/learn/mark", "/api/learn/mark/"):
+            try:
+                study_id = int(body.get("id") or 0)
+            except (TypeError, ValueError):
+                return 400, {"ok": False, "error": "bad study id"}
+            note = strategies.mark(conn, niche.name, study_id, str(body.get("status") or ""))
+            if note:
+                return 400, {"ok": False, "error": note, "learn": strategies.payload(conn, niche.name)}
+            return 200, {"ok": True, "learn": strategies.payload(conn, niche.name)}
+        if method == "POST" and path in ("/api/learn/find", "/api/learn/find/"):
+            try:
+                note = refresh_study(conn, niche, force=True)
+            except Exception as exc:
+                return 400, {"ok": False, "error": str(exc)[:240], "learn": strategies.payload(connect(), niche.name)}
+            return 200, {"ok": True, "note": note, "learn": strategies.payload(connect(), niche.name)}
+        if method == "POST" and path in ("/api/learn/paste", "/api/learn/paste/"):
+            url = str(body.get("url") or "").strip()
+            if not youtube_id_from_url(url):
+                return 400, {"ok": False, "error": "paste a YouTube URL"}
+            result = strategies.learn_url(conn, niche.name, url, learn_download)
+            sheet = strategies.sync_sheet(conn, niche.name)
+            fresh = strategies.payload(connect(), niche.name)
+            if not result.get("ok"):
+                return 400, {"ok": False, "error": result.get("error") or "measure failed", "learn": fresh}
+            return 200, {"ok": True, "slug": result.get("slug"), "note": sheet.get("note") or "", "learn": fresh}
+        if method == "POST" and path in ("/api/learn/pull", "/api/learn/pull/"):
+            result = strategies.learn_queued(conn, niche.name, learn_download)
+            sheet = strategies.sync_sheet(conn, niche.name)
+            fresh = strategies.payload(connect(), niche.name)
+            note = f"Learned {len(result.get('learned') or [])}."
+            if result.get("errors"):
+                note = note + " " + "; ".join(result["errors"])[:400]
+            if sheet.get("note"):
+                note = note + " " + str(sheet["note"])
+            return (200 if result.get("learned") or not result.get("errors") else 400), {
+                "ok": bool(result.get("learned") or not result.get("errors")),
+                "note": note.strip(),
+                "learn": fresh,
+            }
+        if method == "POST" and path in ("/api/learn/sheet", "/api/learn/sheet/"):
+            sheet = strategies.sync_sheet(conn, niche.name)
+            return 200, {"ok": bool(sheet.get("ok")), "note": sheet.get("note") or "", "learn": strategies.payload(conn, niche.name)}
+        if method == "POST" and path in ("/api/learn/inventory", "/api/learn/inventory/"):
+            strategies.read_inventory()
+            return 200, strategies.payload(conn, niche.name)
+        if method == "POST" and path in ("/api/learn/block", "/api/learn/block/"):
+            name = str(body.get("name") or "").strip()
+            if not name:
+                return 400, {"ok": False, "error": "name is required"}
+            description = str(body.get("description") or body.get("title") or name)
+            slug = strategies.write_template(
+                conn,
+                niche.name,
+                str(body.get("title") or name),
+                {"techniques": description, "moviepy_hint": "none"},
+                source_kind="catalog",
+            )
+            return 200, {"ok": True, "slug": slug, "learn": strategies.payload(conn, niche.name)}
+        return 404, {"ok": False, "error": "not found"}
     return 404, {"ok": False, "error": "not found"}
 
 
@@ -4128,6 +4348,22 @@ class DeskHandler(BaseHTTPRequestHandler):
             return
 
 
+def cmd_learn(args: argparse.Namespace) -> int:
+    conn = connect()
+    niche = resolve_niche(args.project)
+    if not niche:
+        print(f"unknown project {args.project}", file=sys.stderr)
+        return 1
+    if args.url:
+        result = strategies.learn_url(conn, niche.name, args.url, learn_download)
+        print(json.dumps({k: v for k, v in result.items() if k != "pattern"}, indent=2))
+        if result.get("ok"):
+            print(strategies.sync_sheet(conn, niche.name).get("note") or "")
+        return 0 if result.get("ok") else 1
+    print(refresh_study(conn, niche, force=True))
+    return 0
+
+
 def cmd_serve(_: argparse.Namespace) -> int:
     server = ThreadingHTTPServer((SERVE_HOST, SERVE_PORT), DeskHandler)
     print(f"CEO desk API on http://{SERVE_HOST}:{SERVE_PORT}")
@@ -4174,6 +4410,9 @@ def main() -> int:
     skool_gen = sub.add_parser("skool-generate", help="Draft empty Skool lesson speeches without posting")
     skool_gen.add_argument("--piece-id", type=int, default=0, help="One piece id; omit for every empty row")
     sub.add_parser("serve", help="Local JSON API for the CEO desk (127.0.0.1:8765)")
+    learn = sub.add_parser("learn", help="Find outlier Shorts, or measure one YouTube URL into a draft")
+    learn.add_argument("--project", required=True)
+    learn.add_argument("--url", default="", help="Measure this video into a draft strategy")
     args = parser.parse_args()
     if args.cmd == "run":
         return cmd_run(args)
@@ -4199,6 +4438,8 @@ def main() -> int:
         return cmd_queue_remove(args)
     if args.cmd == "serve":
         return cmd_serve(args)
+    if args.cmd == "learn":
+        return cmd_learn(args)
     return cmd_approve(args)
 
 

@@ -141,12 +141,17 @@ def post_webhook(body: dict[str, Any], *, dry_run: bool = False, timeout: int = 
         if url in reason:
             reason = reason.replace(url, "[redacted]")
         raise RuntimeError(f"socialbee webhook failed: {reason}") from None
+    text = raw.decode("utf-8", "replace")
+    if url in text:
+        text = text.replace(url, "[redacted]")
     if status < 200 or status >= 300:
-        text = raw.decode("utf-8", "replace")
-        if url in text:
-            text = text.replace(url, "[redacted]")
         raise RuntimeError(f"socialbee webhook HTTP {status}: {text[:300]}")
-    print(f"socialbee webhook HTTP {status}", flush=True)
+    print(f"socialbee webhook HTTP {status} {text[:80]}", flush=True)
+    if text.strip() == "Accepted":
+        print(
+            "Make stored the webhook. SocialBee creates the post only when that scenario is on and runs.",
+            flush=True,
+        )
     return body
 
 
@@ -160,10 +165,14 @@ def deliver(
 ) -> dict[str, Any]:
     if not dry_run and not os.environ.get("SOCIALBEE_WEBHOOK_URL", "").strip():
         raise RuntimeError("SOCIALBEE_WEBHOOK_URL is not set")
+    media = "" if dry_run else upload(video)
     body = {
         "title": title,
         "caption": caption,
-        "media_url": "" if dry_run else upload(video),
+        "text": caption,
+        "media_url": media,
+        "mediaUrl": media,
+        "privacyStatus": 0,
         "tags": [str(tag) for tag in tags],
     }
     return post_webhook(body, dry_run=dry_run)
@@ -175,14 +184,14 @@ def main() -> None:
     parser.add_argument("--title", default="")
     parser.add_argument("--caption", default="")
     parser.add_argument("--tags", default="", help="Comma-separated tags")
+    parser.add_argument("--project", default="Aquarius Academy", help="Niche folder whose .env holds the webhook URL")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     video = Path(args.video).expanduser()
     if not args.dry_run and not video.is_file():
         raise SystemExit(f"Video not found: {video}")
     root = Path(__file__).resolve().parents[1]
-    use_project_url(root / ".env")
-    use_project_url(root / "Aquarius Academy" / ".env")
+    use_project_url(root / args.project / ".env")
     deliver(
         video,
         args.title or video.stem,

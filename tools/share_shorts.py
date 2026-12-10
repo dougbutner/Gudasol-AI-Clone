@@ -7,7 +7,7 @@ https://app.nango.dev, then put connection IDs in nango/connections.json.
   python3 tools/share_shorts.py platforms
   python3 tools/share_shorts.py status
   python3 tools/share_shorts.py share Shorts/clip.mp4 --to youtube,tiktok --title "Title"
-  python3 tools/share_shorts.py share Shorts/clip.mp4 --to youtube --socialbee --title "Title"
+  python3 tools/share_shorts.py share Shorts/clip.mp4 --to youtube --project Gudasol --socialbee --title "Title"
 """
 
 from __future__ import annotations
@@ -115,7 +115,10 @@ def load_env(path: Path) -> None:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
-        os.environ.setdefault(key.strip(), value.strip().strip("'").strip('"'))
+        key = key.strip()
+        if key == "SOCIALBEE_WEBHOOK_URL":
+            continue
+        os.environ.setdefault(key, value.strip().strip("'").strip('"'))
 
 
 def http_request(
@@ -1045,7 +1048,7 @@ def cmd_share(args: argparse.Namespace) -> None:
         work = letterbox_16x9(video)
     load_env(ENV_PATH)
     if args.socialbee:
-        socialbee_webhook.use_project_url(ROOT / "Aquarius Academy" / ".env")
+        socialbee_webhook.use_project_url(ROOT / (args.project or "Aquarius Academy") / ".env")
     socialbee = args.socialbee or bool(os.environ.get("SOCIALBEE_WEBHOOK_URL", "").strip())
     if args.dry_run:
         print(f"dry-run {work} -> {', '.join(names)}")
@@ -1119,7 +1122,8 @@ def main() -> None:
     share.add_argument("--privacy", default="public", choices=("public", "unlisted", "private"))
     share.add_argument("--url", help="Public HTTPS URL required by Instagram/Facebook/X/Pinterest")
     share.add_argument("--aspect", choices=("9:16", "16:9"), default="9:16")
-    share.add_argument("--socialbee", action="store_true", help="Also fan out to the Aquarius Academy SocialBee webhook")
+    share.add_argument("--project", default="", help="Niche folder whose .env holds SOCIALBEE_WEBHOOK_URL")
+    share.add_argument("--socialbee", action="store_true", help="Fan out through that niche's SocialBee webhook")
     share.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     if args.cmd == "platforms":

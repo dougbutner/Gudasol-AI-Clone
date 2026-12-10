@@ -28,6 +28,8 @@ python3 tools/ceo.py place --project "Aquarius Academy"
 python3 tools/ceo.py skool-generate
 python3 tools/ceo.py skool-place
 python3 tools/ceo.py serve
+python3 tools/ceo.py learn --project Gudasol
+python3 tools/ceo.py learn --project Gudasol --url "https://youtu.be/..."
 ```
 
 Skool lesson speeches are separate from shorts. The desk `#skool` page lists published janitor courses, generates reviewable drafts (`tools/skool_promo.py` + `.cursor/skills/skool-articles/SKILL.md`), and posts one ready piece per Chicago day through `skool-place` after the shorts `place` in `tools/ceo-place.sh`. The desk `#promo` page is separate from that poster: it finds recent posts on Reddit, Medium, Hive, and YouTube and drafts comments you copy (`tools/promo.py` + `.cursor/skills/promo-comments/SKILL.md`). It does not post.
@@ -39,6 +41,14 @@ Titles and descriptions are written before a short is posted (`shorts.post_title
 Do not invent a second pipeline. Call `tools/ceo.py`.
 
 The Mac is the only writer. `tools/ceo-place.sh` posts on the cadence and fills until `ready_min`. GitHub Actions must not fill and must not commit `data/ceo.sqlite`. The mp4s are gitignored, so a store pushed from a hosted runner points at files this Mac does not have. The workflow only compiles `tools/` when someone runs it by hand. Under the desk’s YouTube URL box, `GET /api/suggestions` reads live view counts for this niche’s posted shorts, then lists up to 8 videos from the last 30 days on those subjects. Add to list puts the URL in the box. It does not queue it until the existing Add to list on the form is used.
+
+The desk `#learn` page is a separate arm. It does not replace the layout, the moviepy effect, the hook, the captions, or the logo. A strategy is a 2.4 second card along the bottom of the finished short. It is burned only when that short’s slot in the next 10 is testing or rotation, the pool for that slot has a strategy, and HyperFrames actually renders the card. If the pool is empty, Node is missing, or the render fails, the file that was already rendered is the one that posts, and `shorts.strategy` stays empty. Testing defaults to 20% and rotation to 0%. Drafts stay off the quota until someone moves them to testing on `#learn`. The moviepy hint on a strategy is a note. `choose_effect` still picks the preset.
+
+Pass 1 lists Shorts that have at least twice the median views of the other Shorts on the same channel (at least five others, and at least 48 hours old). It looks at this niche’s posted Shorts and up to three channels found from `search-terms.md`. It does not download. Pass 2 runs only for rows marked Learn, and for a URL pasted on the page: yt-dlp saves the first 60 seconds, ffprobe and a scene cut count write `hyperframes/strategies/<niche>/<slug>/` (`index.html`, `pattern.json`, `SKILL.md`), then the download is deleted. `python3 tools/ceo.py learn --project <niche>` runs pass 1. `--url` runs pass 2 for one video.
+
+Views and likes come from the reads the loop already stores. Average watch time is filled only when YouTube Analytics answers for our own video; otherwise the cell stays empty. After four 24-hour reads, the page can suggest moving a testing strategy to rotation. The move is a click. Nothing in this arm retires `none`.
+
+One Google Sheet per niche mirrors two tabs, Strategies and Study, when `STRATEGY_SHEET_ID` and `GOOGLE_APPLICATION_CREDENTIALS` are set in that niche’s `.env`. The sheet is updated from the desk. SQLite stays the record. Pool edits already on the sheet are applied before the next push.
 
 ## Niche folder
 
