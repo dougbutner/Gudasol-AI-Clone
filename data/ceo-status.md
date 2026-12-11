@@ -1,6 +1,6 @@
 # CEO status
 
-Updated: 2026-12-11T18:34:55+00:00
+Updated: 2026-12-11T19:05:12+00:00
 
 Gudasol: fill made 0; ready=0/50; Gudasol: cut failed (download missing)
 
@@ -17,7 +17,7 @@ Gudasol: fill made 0; ready=0/50; Gudasol: cut failed (download missing)
 ## Effects
 
 - Aquarius Academy active: none, cool, fade-in, lift-contrast, warm
-  medians: none=0.0625(n=23), cool=0.0285(n=38), fade-in=0.0185(n=38), lift-contrast=0.0357(n=51), warm=0.0667(n=33)
+  medians: none=0.0625(n=25), cool=0.0285(n=38), fade-in=0.0185(n=38), lift-contrast=0.0357(n=53), warm=0.0667(n=33)
   next bench: black-white
   last review: 2026-12-06T06:23:54+00:00 · keep none · no retire this week; none_samples=0; active=none,cool,fade-in,lift-contrast,warm
 - Gudasol active: none, cool, fade-in, lift-contrast, warm
@@ -57,13 +57,13 @@ clips on disk unused=4 used-and-deleted=141
 
 - 2026-12-11T18:34:45+00:00 · socialbee · Aquarius Academy · channel? · cutaway · warm · ask/invert/stack · views=None likes=None · https://litter.catbox.moe/ymogd9.mp4
 - 2026-12-11T18:32:12+00:00 · pinterest · Aquarius Academy · channel? · cutaway · warm · ask/invert/stack · views=None likes=None · https://www.youtube.com/watch?v=YhjEwWPjKgA
-- 2026-12-11T18:26:16+00:00 · youtube · Aquarius Academy · channel? · cutaway · warm · ask/invert/stack · views=None likes=None · https://www.youtube.com/watch?v=YhjEwWPjKgA
+- 2026-12-11T18:26:16+00:00 · youtube · Aquarius Academy · channel? · cutaway · warm · ask/invert/stack · views=0 likes=None · https://www.youtube.com/watch?v=YhjEwWPjKgA
 - 2026-12-11T16:26:30+00:00 · pinterest · Aquarius Academy · channel? · cutaway · warm · viral/invert/stagger/vhm-phone-on-a-long-pole · views=None likes=None · https://www.youtube.com/watch?v=JwKKFGr0gto
 - 2026-12-11T16:21:30+00:00 · reddit · Aquarius Academy · channel? · cutaway · warm · viral/invert/stagger/vhm-phone-on-a-long-pole · views=None likes=None · None
-- 2026-12-11T16:18:14+00:00 · youtube · Aquarius Academy · channel? · cutaway · warm · viral/invert/stagger/vhm-phone-on-a-long-pole · views=None likes=None · https://www.youtube.com/watch?v=JwKKFGr0gto
+- 2026-12-11T16:18:14+00:00 · youtube · Aquarius Academy · channel? · cutaway · warm · viral/invert/stagger/vhm-phone-on-a-long-pole · views=1 likes=None · https://www.youtube.com/watch?v=JwKKFGr0gto
 - 2026-12-11T13:52:38+00:00 · socialbee · Aquarius Academy · channel? · cutaway · warm · ask/marker/stack · views=None likes=None · https://litter.catbox.moe/zp3o0e.mp4
 - 2026-12-11T13:47:33+00:00 · reddit · Aquarius Academy · channel? · cutaway · warm · ask/marker/stack · views=None likes=None · None
-- 2026-12-11T13:46:19+00:00 · youtube · Aquarius Academy · channel? · cutaway · warm · ask/marker/stack · views=None likes=None · https://www.youtube.com/watch?v=Gp5KaU8WU30
+- 2026-12-11T13:46:19+00:00 · youtube · Aquarius Academy · channel? · cutaway · warm · ask/marker/stack · views=11 likes=1 · https://www.youtube.com/watch?v=Gp5KaU8WU30
 - 2026-12-11T11:42:19+00:00 · socialbee · Aquarius Academy · channel? · main-bottom · fade-in · — · views=None likes=None · https://litter.catbox.moe/nzsbgh.mp4
 - 2026-12-11T11:40:35+00:00 · socialbee · Aquarius Academy · channel? · cutaway · warm · ask/marker/bow · views=None likes=None · https://litter.catbox.moe/ciuqd2.mp4
 - 2026-12-11T11:38:46+00:00 · pinterest · Aquarius Academy · channel? · cutaway · warm · ask/marker/bow · views=None likes=None · https://www.youtube.com/watch?v=_v7Il8DOups
@@ -74,11 +74,11 @@ None.
 
 ## Last decisions
 
-- 2026-12-11T18:34:55+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
-- 2026-12-11T18:34:49+00:00 · Aquarius Academy · cutaway · none · pick cutaway with median likes/views 0.0652 | effect none: download missing
-- 2026-12-11T18:15:35+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
-- 2026-12-11T18:15:21+00:00 · Aquarius Academy · cutaway · none · pick cutaway with median likes/views 0.0652 | effect none: download missing
-- 2026-12-11T18:09:43+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
-- 2026-12-11T18:09:42+00:00 · Aquarius Academy · cutaway · none · pick cutaway with median likes/views 0.0652 | effect none: download missing
-- 2026-12-11T18:00:16+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
-- 2026-12-11T18:00:16+00:00 · Aquarius Academy · cutaway · none · pick cutaway with median likes/views 0.0652 | effect none: download missing
+- 2026-12-11T19:05:11+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-11T19:05:11+00:00 · Aquarius Academy · cutaway · none · pick cutaway with median likes/views 0.0652 | effect none: download missing
+- 2026-12-11T19:00:08+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-11T19:00:07+00:00 · Aquarius Academy · cutaway · none · pick cutaway with median likes/views 0.0652 | effect none: download missing
+- 2026-12-11T18:50:03+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-11T18:50:02+00:00 · Aquarius Academy · cutaway · none · pick cutaway with median likes/views 0.0652 | effect none: download missing
+- 2026-12-11T18:45:16+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-11T18:45:15+00:00 · Aquarius Academy · cutaway · none · pick cutaway with median likes/views 0.0652 | effect none: download missing

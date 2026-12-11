@@ -961,7 +961,7 @@ function renderLearn() {
         <button class="tetra-btn" type="button" data-act="learn-refresh" ${state.busy ? "disabled" : ""}>Refresh</button>
         <button class="tetra-btn" type="button" data-act="learn-sheet" ${state.busy ? "disabled" : ""}>Update sheet</button>
       </div>
-      <p class="desk__short-meta">${data.sheet_ready ? "A sheet id is set for this niche." : `Set ${niche.name === "Gudasol" ? "STRATEGY_SHEET_GUDASOL_ID" : "STRATEGY_SHEET_AA_ID"} and GOOGLE_APPLICATION_CREDENTIALS in this niche’s .env to mirror Strategies and Study.`}</p>
+      <p class="desk__short-meta">${data.sheet_ready ? "Both niches use this one strategy list. A pool change applies to both." : "Set STRATEGY_SHEET_GUDASOL_ID and GOOGLE_APPLICATION_CREDENTIALS. Both niches use that one sheet."}</p>
     </section>
     <section class="desk__panel">
       <h2>Results</h2>

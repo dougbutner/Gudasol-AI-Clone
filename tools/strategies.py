@@ -797,13 +797,13 @@ def set_pool(conn: sqlite3.Connection, niche: str, slug: str, pool: str, lesson:
         return "unknown strategy"
     if lesson is None:
         conn.execute(
-            "UPDATE strategies SET pool = ?, updated_at = ? WHERE niche = ? AND slug = ?",
-            (pool, _iso(), niche, slug),
+            "UPDATE strategies SET pool = ?, updated_at = ? WHERE slug = ?",
+            (pool, _iso(), slug),
         )
     else:
         conn.execute(
-            "UPDATE strategies SET pool = ?, lesson = ?, updated_at = ? WHERE niche = ? AND slug = ?",
-            (pool, lesson.strip(), _iso(), niche, slug),
+            "UPDATE strategies SET pool = ?, lesson = ?, updated_at = ? WHERE slug = ?",
+            (pool, lesson.strip(), _iso(), slug),
         )
     conn.commit()
     return None
@@ -1234,19 +1234,25 @@ def apply_sheet_pools(conn: sqlite3.Connection, niche: str, rows: list[list[str]
             continue
         slug = str(row[slug_at] or "").strip()
         pool = str(row[pool_at] or "").strip().lower()
+        row_niche = ""
+        if "niche" in header:
+            at = header.index("niche")
+            if len(row) > at and str(row[at] or "").strip():
+                row_niche = str(row[at]).strip()
         if not slug or pool not in POOLS:
             continue
-        current = conn.execute(
-            "SELECT pool FROM strategies WHERE niche = ? AND slug = ?",
-            (niche, slug),
-        ).fetchone()
-        if not current or current["pool"] == pool:
-            continue
-        conn.execute(
-            "UPDATE strategies SET pool = ?, updated_at = ? WHERE niche = ? AND slug = ?",
-            (pool, _iso(), niche, slug),
-        )
-        changed += 1
+        held = conn.execute(
+            "SELECT niche, pool FROM strategies WHERE slug = ?" + (" AND niche = ?" if row_niche else ""),
+            (slug, row_niche) if row_niche else (slug,),
+        ).fetchall()
+        for current in held:
+            if current["pool"] == pool:
+                continue
+            conn.execute(
+                "UPDATE strategies SET pool = ?, updated_at = ? WHERE niche = ? AND slug = ?",
+                (pool, _iso(), current["niche"], slug),
+            )
+            changed += 1
     conn.commit()
     return changed
 
@@ -1311,11 +1317,12 @@ def _sheet_request(token: str, method: str, url: str, payload: dict[str, Any] | 
 
 
 def _sheet_id(niche: str) -> str:
-    key = {
-        "Gudasol": "STRATEGY_SHEET_GUDASOL_ID",
-        "Aquarius Academy": "STRATEGY_SHEET_AA_ID",
-    }.get(niche, "STRATEGY_SHEET_ID")
-    return (os.environ.get(key) or os.environ.get("STRATEGY_SHEET_ID") or "").strip()
+    """One spreadsheet for every niche. The filled Gudasol sheet wins when it is set."""
+    for key in ("STRATEGY_SHEET_GUDASOL_ID", "STRATEGY_SHEET_AA_ID", "STRATEGY_SHEET_ID"):
+        value = os.environ.get(key, "").strip()
+        if value:
+            return value
+    return ""
 
 
 def sync_sheet(conn: sqlite3.Connection, niche: str) -> dict[str, Any]:
@@ -1323,11 +1330,7 @@ def sync_sheet(conn: sqlite3.Connection, niche: str) -> dict[str, Any]:
     sheet_id = _sheet_id(niche)
     creds = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
     if not sheet_id or not creds or not Path(creds).is_file():
-        label = {
-            "Gudasol": "STRATEGY_SHEET_GUDASOL_ID",
-            "Aquarius Academy": "STRATEGY_SHEET_AA_ID",
-        }.get(niche, "STRATEGY_SHEET_ID")
-        return {"ok": False, "note": f"Sheet is not configured. Set {label} and GOOGLE_APPLICATION_CREDENTIALS."}
+        return {"ok": False, "note": "Sheet is not configured. Set STRATEGY_SHEET_GUDASOL_ID and GOOGLE_APPLICATION_CREDENTIALS."}
     try:
         info = json.loads(Path(creds).read_text(encoding="utf-8"))
         token = _sheet_token(info)
@@ -1351,12 +1354,50 @@ def sync_sheet(conn: sqlite3.Connection, niche: str) -> dict[str, Any]:
             pulled = _sheet_request(
                 token, "GET",
                 "https://sheets.googleapis.com/v4/spreadsheets/"
-                f"{urllib.parse.quote(sheet_id)}/values/{urllib.parse.quote('Strategies!A1:S')}",
+                f"{urllib.parse.quote(sheet_id)}/values/{urllib.parse.quote('Strategies!A1:Z')}",
             )
             changed = apply_sheet_pools(conn, niche, list(pulled.get("values") or []))
         except Exception:
             changed = 0
-        strategies, study = grids(conn, niche)
+        for name in ("Aquarius Academy", "Gudasol"):
+            percents(conn, name)
+        names = [
+            row[0] for row in conn.execute(
+                "SELECT niche FROM strategy_settings UNION SELECT niche FROM strategies UNION SELECT niche FROM study"
+            ) if row[0]
+        ]
+        if niche not in names:
+            names.append(niche)
+        names = sorted(set(names))
+        cols = [row[1] for row in conn.execute("PRAGMA table_info(strategies)") if row[1] != "niche"]
+        listed = ", ".join(cols)
+        for target in names:
+            for source in names:
+                if target == source:
+                    continue
+                conn.execute(
+                    f"INSERT INTO strategies (niche, {listed}) "
+                    f"SELECT ?, {listed} FROM strategies WHERE niche = ? "
+                    "AND slug NOT IN (SELECT slug FROM strategies WHERE niche = ?)",
+                    (target, source, target),
+                )
+        conn.commit()
+        chosen: dict[str, list[str]] = {}
+        study: list[list[str]] = []
+        for name in names:
+            part_s, part_u = grids(conn, name)
+            if not study:
+                study = [part_u[0] + ["niche"]]
+            for row in part_s[1:]:
+                chosen.setdefault(row[0], row)
+            study.extend([row + [name] for row in part_u[1:]])
+        strategies = [list(STRATEGY_HEADERS)] + [chosen[slug] for slug in sorted(chosen)]
+        _sheet_request(
+            token, "POST",
+            "https://sheets.googleapis.com/v4/spreadsheets/"
+            f"{urllib.parse.quote(sheet_id)}/values/{urllib.parse.quote('Study!A1:Z', safe='')}:clear",
+            {},
+        )
         for name, grid in (("Strategies", strategies), ("Study", study)):
             _sheet_request(
                 token, "PUT",

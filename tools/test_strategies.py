@@ -256,6 +256,30 @@ class TemplateTests(unittest.TestCase):
             conn.execute("SELECT pool FROM strategies WHERE slug = 'alpha'").fetchone()["pool"],
             "rotation",
         )
+        strategies.write_template(conn, "Aquarius Academy", "alpha", {"techniques": "hold"})
+        changed = strategies.apply_sheet_pools(conn, "Gudasol", [
+            ["slug", "pool", "niche"],
+            ["alpha", "retired", "Aquarius Academy"],
+            ["alpha", "testing", "Gudasol"],
+        ])
+        self.assertEqual(changed, 2)
+        self.assertEqual(
+            conn.execute("SELECT pool FROM strategies WHERE niche = 'Aquarius Academy'").fetchone()["pool"],
+            "retired",
+        )
+        self.assertEqual(
+            conn.execute("SELECT pool FROM strategies WHERE niche = 'Gudasol'").fetchone()["pool"],
+            "testing",
+        )
+        changed = strategies.apply_sheet_pools(conn, "Gudasol", [
+            ["slug", "pool"],
+            ["alpha", "draft"],
+        ])
+        self.assertEqual(changed, 2)
+        self.assertEqual(
+            conn.execute("SELECT COUNT(*) FROM strategies WHERE slug = 'alpha' AND pool = 'draft'").fetchone()[0],
+            2,
+        )
 
     def test_sheet_sync_without_credentials_is_a_note(self) -> None:
         conn = memory()
