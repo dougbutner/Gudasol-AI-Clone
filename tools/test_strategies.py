@@ -257,7 +257,7 @@ class TemplateTests(unittest.TestCase):
         conn = memory()
         note = strategies.sync_sheet(conn, "Gudasol")
         self.assertFalse(note["ok"])
-        self.assertIn("STRATEGY_SHEET_ID", note["note"])
+        self.assertIn("STRATEGY_SHEET_GUDASOL_ID", note["note"])
 
     def test_watch_pair_reads_analytics_rows(self) -> None:
         sec, pct = strategies.watch_pair({"rows": [[12.5, 40]]})

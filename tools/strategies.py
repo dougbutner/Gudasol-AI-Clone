@@ -1232,12 +1232,24 @@ def _sheet_request(token: str, method: str, url: str, payload: dict[str, Any] | 
     return json.loads(raw) if raw else {}
 
 
+def _sheet_id(niche: str) -> str:
+    key = {
+        "Gudasol": "STRATEGY_SHEET_GUDASOL_ID",
+        "Aquarius Academy": "STRATEGY_SHEET_AA_ID",
+    }.get(niche, "STRATEGY_SHEET_ID")
+    return (os.environ.get(key) or os.environ.get("STRATEGY_SHEET_ID") or "").strip()
+
+
 def sync_sheet(conn: sqlite3.Connection, niche: str) -> dict[str, Any]:
     ensure(conn)
-    sheet_id = os.environ.get("STRATEGY_SHEET_ID", "").strip()
+    sheet_id = _sheet_id(niche)
     creds = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
     if not sheet_id or not creds or not Path(creds).is_file():
-        return {"ok": False, "note": "Sheet is not configured. Set STRATEGY_SHEET_ID and GOOGLE_APPLICATION_CREDENTIALS."}
+        label = {
+            "Gudasol": "STRATEGY_SHEET_GUDASOL_ID",
+            "Aquarius Academy": "STRATEGY_SHEET_AA_ID",
+        }.get(niche, "STRATEGY_SHEET_ID")
+        return {"ok": False, "note": f"Sheet is not configured. Set {label} and GOOGLE_APPLICATION_CREDENTIALS."}
     try:
         info = json.loads(Path(creds).read_text(encoding="utf-8"))
         token = _sheet_token(info)
@@ -1444,7 +1456,7 @@ def payload(conn: sqlite3.Connection, niche: str) -> dict[str, Any]:
         "inventory_note": inventory.get("note") or "",
         "inventory_at": inventory.get("at") or "",
         "sheet_ready": bool(
-            os.environ.get("STRATEGY_SHEET_ID", "").strip()
+            _sheet_id(niche)
             and os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
         ),
     }

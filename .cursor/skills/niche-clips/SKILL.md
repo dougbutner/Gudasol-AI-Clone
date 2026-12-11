@@ -48,7 +48,7 @@ Pass 1 lists Shorts that have at least twice the median views of the other Short
 
 Views and likes come from the reads the loop already stores. Average watch time is filled only when YouTube Analytics answers for our own video; otherwise the cell stays empty. After four 24-hour reads, the page can suggest moving a testing strategy to rotation. The move is a click. Nothing in this arm retires `none`.
 
-One Google Sheet per niche mirrors two tabs, Strategies and Study, when `STRATEGY_SHEET_ID` and `GOOGLE_APPLICATION_CREDENTIALS` are set in that niche’s `.env`. The sheet is updated from the desk. SQLite stays the record. Pool edits already on the sheet are applied before the next push.
+One Google Sheet per niche mirrors two tabs, Strategies and Study, when `GOOGLE_APPLICATION_CREDENTIALS` is set and the niche sheet id is set: `STRATEGY_SHEET_GUDASOL_ID` in `Gudasol/.env`, `STRATEGY_SHEET_AA_ID` in `Aquarius Academy/.env`. The sheet is updated from the desk. SQLite stays the record. Pool edits already on the sheet are applied before the next push.
 
 ## Niche folder
 
