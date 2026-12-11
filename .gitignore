@@ -32,6 +32,8 @@ Gudasol/**/.qa-*/
 data/awaiting-short.txt
 data/hooks/
 data/hyperframes/
+data/sfx/
+data/renders/
 ceo-desk/node_modules/
 ceo-desk/dist/
 nango/logs/

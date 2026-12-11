@@ -75,7 +75,7 @@ async function api(path, body) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       }
-    : undefined
+    : { cache: "no-store" }
   const res = await fetch(path, opts)
   const data = await res.json().catch(() => ({}))
   if (!res.ok || data.ok === false) {
@@ -879,8 +879,9 @@ function strategyCard(row) {
   return `
     <article class="desk__short">
       <h3 class="desk__short-title">${esc(row.name)} · ${esc(row.pool)}</h3>
-      <p class="desk__short-meta">${esc(row.source_kind || "strategy")} · ${esc(row.moviepy_hint || "none")} · ${row.samples || 0} reads · views ${num(row.median_views)} · likes ${num(row.median_likes)} · likes/views ${num(row.likes_per_view)} · watch ${num(row.avg_view_sec)}</p>
-      <p>${esc(row.techniques || "")}</p>
+      <p class="desk__short-meta">${esc(row.layout_mode || row.source_kind || "strategy")} · ${esc(row.pacing_profile || row.moviepy_hint || "none")} · ${esc(row.caption_style_id || "")} · ${esc(row.face_track_rule || "")} · ${row.samples || 0} reads · views ${num(row.median_views)} · likes ${num(row.median_likes)} · likes/views ${num(row.likes_per_view)} · watch ${num(row.avg_view_sec)}</p>
+      <p>${esc(row.techniques || row.required_assets || "")}</p>
+      ${row.strategy_doc_url ? `<p class="desk__short-meta"><a href="${esc(row.strategy_doc_url)}" target="_blank" rel="noreferrer">Strategy doc</a></p>` : ""}
       ${row.source_url ? `<p class="desk__short-meta"><a href="${esc(row.source_url)}" target="_blank" rel="noreferrer">${esc(row.source_url)}</a></p>` : ""}
       <div class="desk__field-block">
         <label for="lesson_${esc(row.slug)}">Lesson</label>

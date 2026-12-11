@@ -3764,6 +3764,7 @@ def _send_json(handler: BaseHTTPRequestHandler, code: int, payload: dict[str, An
     body = json.dumps(payload).encode("utf-8")
     handler.send_response(code)
     handler.send_header("Content-Type", "application/json")
+    handler.send_header("Cache-Control", "no-store")
     handler.send_header("Content-Length", str(len(body)))
     handler.send_header("Access-Control-Allow-Origin", "*")
     handler.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")

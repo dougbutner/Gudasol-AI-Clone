@@ -32,6 +32,54 @@ THRESHOLD = 2.0
 MIN_BASE = 5
 MIN_AGE_HOURS = 48
 POOLS = ("draft", "testing", "rotation", "retired")
+STRATEGY_HEADERS = [
+    "slug",
+    "name",
+    "pool",
+    "source_url",
+    "source_channel",
+    "source_kind",
+    "samples",
+    "median_views",
+    "median_likes",
+    "likes_per_view",
+    "avg_view_sec",
+    "lesson",
+    "strategy_doc_url",
+    "layout_mode",
+    "face_track_rule",
+    "caption_style_id",
+    "pacing_profile",
+    "timeline_blueprint_json",
+    "required_assets",
+]
+QUEUE_HEADERS = [
+    "queue_id",
+    "status",
+    "strategy_slug",
+    "topic_title",
+    "hook_text",
+    "beat_1_text",
+    "beat_2_text",
+    "beat_3_text",
+    "beat_4_text",
+    "beat_5_text",
+    "cta_text",
+    "speaker_a_ref",
+    "speaker_b_ref",
+    "voice_audio_path",
+    "output_mp4_path",
+    "youtube_url",
+]
+BLUEPRINT_FIELDS = (
+    "strategy_doc_url",
+    "layout_mode",
+    "face_track_rule",
+    "caption_style_id",
+    "pacing_profile",
+    "timeline_blueprint_json",
+    "required_assets",
+)
 
 Fetch = Callable[[str, int], list[dict[str, Any]]]
 
@@ -144,8 +192,31 @@ def ensure(conn: sqlite3.Connection) -> None:
             last_find_at TEXT,
             updated_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS render_queue (
+            queue_id TEXT PRIMARY KEY,
+            niche TEXT NOT NULL,
+            status TEXT NOT NULL,
+            strategy_slug TEXT,
+            topic_title TEXT,
+            hook_text TEXT,
+            beat_1_text TEXT,
+            beat_2_text TEXT,
+            beat_3_text TEXT,
+            beat_4_text TEXT,
+            beat_5_text TEXT,
+            cta_text TEXT,
+            speaker_a_ref TEXT,
+            speaker_b_ref TEXT,
+            voice_audio_path TEXT,
+            output_mp4_path TEXT,
+            youtube_url TEXT,
+            updated_at TEXT NOT NULL
+        );
         """
     )
+    for name in BLUEPRINT_FIELDS:
+        if name not in _cols(conn, "strategies"):
+            conn.execute(f"ALTER TABLE strategies ADD COLUMN {name} TEXT")
     if "strategy" not in _cols(conn, "shorts"):
         conn.execute("ALTER TABLE shorts ADD COLUMN strategy TEXT")
     if "strategy" not in _cols(conn, "decisions"):
@@ -1051,7 +1122,9 @@ def _strategy_rows(conn: sqlite3.Connection, niche: str) -> list[dict[str, Any]]
     for row in conn.execute(
         """
         SELECT slug, name, pool, source_url, source_channel, source_kind,
-               techniques, moviepy_hint, lesson, updated_at
+               techniques, moviepy_hint, lesson, updated_at,
+               strategy_doc_url, layout_mode, face_track_rule, caption_style_id,
+               pacing_profile, timeline_blueprint_json, required_assets
         FROM strategies WHERE niche = ? ORDER BY pool, slug
         """,
         (niche,),
@@ -1068,6 +1141,13 @@ def _strategy_rows(conn: sqlite3.Connection, niche: str) -> list[dict[str, Any]]
                 "techniques": row["techniques"] or "",
                 "moviepy_hint": row["moviepy_hint"] or "",
                 "lesson": row["lesson"] or "",
+                "strategy_doc_url": row["strategy_doc_url"] or "",
+                "layout_mode": row["layout_mode"] or "",
+                "face_track_rule": row["face_track_rule"] or "",
+                "caption_style_id": row["caption_style_id"] or "",
+                "pacing_profile": row["pacing_profile"] or "",
+                "timeline_blueprint_json": row["timeline_blueprint_json"] or "",
+                "required_assets": row["required_assets"] or "",
                 "updated_at": row["updated_at"],
                 "samples": score.get("samples", 0),
                 "median_views": score.get("median_views"),
@@ -1117,17 +1197,15 @@ def _fmt(value: Any) -> str:
 
 
 def grids(conn: sqlite3.Connection, niche: str) -> tuple[list[list[str]], list[list[str]]]:
-    strategies = [[
-        "slug", "name", "pool", "source_url", "source_channel", "source_kind",
-        "techniques", "moviepy_hint", "samples", "median_views", "median_likes",
-        "likes_per_view", "avg_view_sec", "lesson",
-    ]]
+    strategies = [list(STRATEGY_HEADERS)]
     for row in _strategy_rows(conn, niche):
         strategies.append([
             row["slug"], row["name"], row["pool"], row["source_url"], row["source_channel"],
-            row["source_kind"], row["techniques"], row["moviepy_hint"], _fmt(row["samples"]),
-            _fmt(row["median_views"]), _fmt(row["median_likes"]), _fmt(row["likes_per_view"]),
-            _fmt(row["avg_view_sec"]), row["lesson"],
+            row["source_kind"], _fmt(row["samples"]), _fmt(row["median_views"]),
+            _fmt(row["median_likes"]), _fmt(row["likes_per_view"]), _fmt(row["avg_view_sec"]),
+            row["lesson"], row["strategy_doc_url"], row["layout_mode"], row["face_track_rule"],
+            row["caption_style_id"], row["pacing_profile"], row["timeline_blueprint_json"],
+            row["required_assets"],
         ])
     study = [[
         "status", "channel", "title", "url", "views", "likes",
@@ -1177,7 +1255,7 @@ def _b64(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
 
-def _sheet_token(info: dict[str, Any]) -> str:
+def _sheet_token(info: dict[str, Any], scope: str = "https://www.googleapis.com/auth/spreadsheets") -> str:
     key = str(info.get("private_key") or "")
     email = str(info.get("client_email") or "")
     token_uri = str(info.get("token_uri") or "https://oauth2.googleapis.com/token")
@@ -1187,7 +1265,7 @@ def _sheet_token(info: dict[str, Any]) -> str:
     header = _b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
     claim = _b64(json.dumps({
         "iss": email,
-        "scope": "https://www.googleapis.com/auth/spreadsheets",
+        "scope": scope,
         "aud": token_uri,
         "iat": now,
         "exp": now + 3600,
@@ -1261,7 +1339,7 @@ def sync_sheet(conn: sqlite3.Connection, niche: str) -> dict[str, Any]:
             str((sheet.get("properties") or {}).get("title") or "")
             for sheet in meta.get("sheets") or []
         }
-        missing = [name for name in ("Strategies", "Study") if name not in titles]
+        missing = [name for name in ("Strategies", "Study", "Render_Queue") if name not in titles]
         if missing:
             _sheet_request(
                 token, "POST",
@@ -1273,7 +1351,7 @@ def sync_sheet(conn: sqlite3.Connection, niche: str) -> dict[str, Any]:
             pulled = _sheet_request(
                 token, "GET",
                 "https://sheets.googleapis.com/v4/spreadsheets/"
-                f"{urllib.parse.quote(sheet_id)}/values/{urllib.parse.quote('Strategies!A1:N')}",
+                f"{urllib.parse.quote(sheet_id)}/values/{urllib.parse.quote('Strategies!A1:S')}",
             )
             changed = apply_sheet_pools(conn, niche, list(pulled.get("values") or []))
         except Exception:
@@ -1287,11 +1365,196 @@ def sync_sheet(conn: sqlite3.Connection, niche: str) -> dict[str, Any]:
                 "?valueInputOption=RAW",
                 {"range": f"{name}!A1", "majorDimension": "ROWS", "values": grid},
             )
+        _ensure_queue_header(token, sheet_id)
     except Exception as exc:
         text = str(exc)
         text = re.sub(r"ya29\.[0-9A-Za-z_\-]+", "[redacted]", text)
         return {"ok": False, "note": text[:240]}
     return {"ok": True, "note": f"Sheet updated. Pool changes pulled: {changed}."}
+
+
+def _ensure_queue_header(token: str, sheet_id: str) -> None:
+    try:
+        pulled = _sheet_request(
+            token, "GET",
+            "https://sheets.googleapis.com/v4/spreadsheets/"
+            f"{urllib.parse.quote(sheet_id)}/values/{urllib.parse.quote('Render_Queue!A1:P1')}",
+        )
+        current = [str(cell).strip() for cell in ((pulled.get("values") or [[]])[0])]
+    except Exception:
+        current = []
+    if current == list(QUEUE_HEADERS):
+        return
+    _sheet_request(
+        token, "PUT",
+        "https://sheets.googleapis.com/v4/spreadsheets/"
+        f"{urllib.parse.quote(sheet_id)}/values/{urllib.parse.quote('Render_Queue!A1:P1')}"
+        "?valueInputOption=RAW",
+        {"range": "Render_Queue!A1:P1", "majorDimension": "ROWS", "values": [list(QUEUE_HEADERS)]},
+    )
+
+
+def _google(niche: str) -> tuple[str, dict[str, Any]]:
+    sheet_id = _sheet_id(niche)
+    creds = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
+    if not sheet_id or not creds or not Path(creds).is_file():
+        raise RuntimeError("sheet is not configured")
+    return sheet_id, json.loads(Path(creds).read_text(encoding="utf-8"))
+
+
+def read_tab(niche: str, tab: str, cell_range: str = "A1:Z") -> list[list[str]]:
+    sheet_id, info = _google(niche)
+    token = _sheet_token(info)
+    payload = _sheet_request(
+        token, "GET",
+        "https://sheets.googleapis.com/v4/spreadsheets/"
+        f"{urllib.parse.quote(sheet_id)}/values/{urllib.parse.quote(tab + '!' + cell_range)}",
+    )
+    rows: list[list[str]] = []
+    for raw in payload.get("values") or []:
+        rows.append(["" if cell is None else str(cell) for cell in raw])
+    return rows
+
+
+def write_range(niche: str, tab: str, a1: str, values: list[list[str]]) -> None:
+    sheet_id, info = _google(niche)
+    token = _sheet_token(info)
+    target = f"{tab}!{a1}"
+    _sheet_request(
+        token, "PUT",
+        "https://sheets.googleapis.com/v4/spreadsheets/"
+        f"{urllib.parse.quote(sheet_id)}/values/{urllib.parse.quote(target)}?valueInputOption=RAW",
+        {"range": target, "majorDimension": "ROWS", "values": values},
+    )
+
+
+def upsert_blueprint(conn: sqlite3.Connection, niche: str, row: dict[str, Any]) -> None:
+    """Insert or refresh one machine-readable strategy. Pool and lesson stay put once set."""
+    ensure(conn)
+    slug = str(row["slug"])
+    now = _iso()
+    current = conn.execute(
+        "SELECT slug FROM strategies WHERE niche = ? AND slug = ?",
+        (niche, slug),
+    ).fetchone()
+    fields = [str(row.get(name) or "") for name in BLUEPRINT_FIELDS]
+    if current and not fields[0]:
+        saved = conn.execute(
+            "SELECT strategy_doc_url FROM strategies WHERE niche = ? AND slug = ?",
+            (niche, slug),
+        ).fetchone()
+        if saved and saved["strategy_doc_url"]:
+            fields[0] = str(saved["strategy_doc_url"])
+    if current:
+        conn.execute(
+            """
+            UPDATE strategies
+            SET name = ?, source_kind = ?,
+                strategy_doc_url = ?, layout_mode = ?, face_track_rule = ?,
+                caption_style_id = ?, pacing_profile = ?, timeline_blueprint_json = ?,
+                required_assets = ?, updated_at = ?
+            WHERE niche = ? AND slug = ?
+            """,
+            (str(row.get("name") or slug), str(row.get("source_kind") or "blueprint"), *fields, now, niche, slug),
+        )
+    else:
+        conn.execute(
+            """
+            INSERT INTO strategies (
+                niche, slug, name, pool, source_url, source_channel, source_kind,
+                techniques, moviepy_hint, lesson, created_at, updated_at,
+                strategy_doc_url, layout_mode, face_track_rule, caption_style_id,
+                pacing_profile, timeline_blueprint_json, required_assets
+            ) VALUES (?, ?, ?, ?, '', '', ?, '', '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                niche,
+                slug,
+                str(row.get("name") or slug),
+                str(row.get("pool") or "draft"),
+                str(row.get("source_kind") or "blueprint"),
+                now,
+                now,
+                *fields,
+            ),
+        )
+    conn.commit()
+
+
+def save_queue(conn: sqlite3.Connection, niche: str, row: dict[str, Any]) -> None:
+    ensure(conn)
+    now = _iso()
+    queue_id = str(row.get("queue_id") or "")
+    if not queue_id:
+        return
+    values = (
+        queue_id,
+        niche,
+        str(row.get("status") or "READY"),
+        str(row.get("strategy_slug") or ""),
+        str(row.get("topic_title") or ""),
+        str(row.get("hook_text") or ""),
+        str(row.get("beat_1_text") or ""),
+        str(row.get("beat_2_text") or ""),
+        str(row.get("beat_3_text") or ""),
+        str(row.get("beat_4_text") or ""),
+        str(row.get("beat_5_text") or ""),
+        str(row.get("cta_text") or ""),
+        str(row.get("speaker_a_ref") or ""),
+        str(row.get("speaker_b_ref") or ""),
+        str(row.get("voice_audio_path") or ""),
+        str(row.get("output_mp4_path") or ""),
+        str(row.get("youtube_url") or ""),
+        now,
+    )
+    conn.execute(
+        """
+        INSERT INTO render_queue (
+            queue_id, niche, status, strategy_slug, topic_title, hook_text,
+            beat_1_text, beat_2_text, beat_3_text, beat_4_text, beat_5_text,
+            cta_text, speaker_a_ref, speaker_b_ref, voice_audio_path,
+            output_mp4_path, youtube_url, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(queue_id) DO UPDATE SET
+            status = excluded.status,
+            strategy_slug = excluded.strategy_slug,
+            topic_title = excluded.topic_title,
+            hook_text = excluded.hook_text,
+            beat_1_text = excluded.beat_1_text,
+            beat_2_text = excluded.beat_2_text,
+            beat_3_text = excluded.beat_3_text,
+            beat_4_text = excluded.beat_4_text,
+            beat_5_text = excluded.beat_5_text,
+            cta_text = excluded.cta_text,
+            speaker_a_ref = excluded.speaker_a_ref,
+            speaker_b_ref = excluded.speaker_b_ref,
+            voice_audio_path = excluded.voice_audio_path,
+            output_mp4_path = excluded.output_mp4_path,
+            youtube_url = excluded.youtube_url,
+            updated_at = excluded.updated_at
+        """,
+        values,
+    )
+    conn.commit()
+
+
+def ready_queue(conn: sqlite3.Connection, niche: str) -> list[dict[str, str]]:
+    ensure(conn)
+    found: list[dict[str, str]] = []
+    for row in conn.execute(
+        """
+        SELECT queue_id, status, strategy_slug, topic_title, hook_text,
+               beat_1_text, beat_2_text, beat_3_text, beat_4_text, beat_5_text,
+               cta_text, speaker_a_ref, speaker_b_ref, voice_audio_path,
+               output_mp4_path, youtube_url
+        FROM render_queue
+        WHERE niche = ? AND status = 'READY'
+        ORDER BY queue_id
+        """,
+        (niche,),
+    ):
+        found.append({key: str(row[key] or "") for key in row.keys()})
+    return found
 
 
 def _json_from_output(text: str) -> Any:

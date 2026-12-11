@@ -40,3 +40,9 @@ The following are **not permitted**:
 - using the assets for projects Gudasol did not found or is not involved with.
 
 Violation of these terms terminates this license. Rights not expressly granted are reserved by Gudasol (Douglas James Butner).
+
+## Beat blueprints
+
+A reference Short or a raw idea is decomposed once into a strategy Google Doc and `Render_Queue` rows. Renders after that stay on this machine.
+
+`python3 scripts/seed_strategies.py` writes 40 blueprints into `data/ceo.sqlite` and the Gudasol Shorts Strategies sheet (`Strategies`, `Study`, `Render_Queue`). `python3 scripts/render_queue_worker.py` polls `status = READY`, runs the beat handlers in `handlers/`, and marks the row `RENDERED`. It does not call Gemini. The column contract, handler arguments, and the one-shot decomposer prompt are in `docs/STRATEGY_BLUEPRINT_SPEC.md`.

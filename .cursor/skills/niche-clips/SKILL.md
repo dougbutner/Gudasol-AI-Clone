@@ -48,7 +48,7 @@ Pass 1 lists Shorts that have at least twice the median views of the other Short
 
 Views and likes come from the reads the loop already stores. Average watch time is filled only when YouTube Analytics answers for our own video; otherwise the cell stays empty. After four 24-hour reads, the page can suggest moving a testing strategy to rotation. The move is a click. Nothing in this arm retires `none`.
 
-One Google Sheet per niche mirrors two tabs, Strategies and Study, when `GOOGLE_APPLICATION_CREDENTIALS` is set and the niche sheet id is set: `STRATEGY_SHEET_GUDASOL_ID` in `Gudasol/.env`, `STRATEGY_SHEET_AA_ID` in `Aquarius Academy/.env`. The sheet is updated from the desk. SQLite stays the record. Pool edits already on the sheet are applied before the next push.
+One Google Sheet per niche mirrors Strategies, Study, and Render_Queue when `GOOGLE_APPLICATION_CREDENTIALS` is set and the niche sheet id is set: `STRATEGY_SHEET_GUDASOL_ID` in `Gudasol/.env`, `STRATEGY_SHEET_AA_ID` in `Aquarius Academy/.env`. The sheet is updated from the desk. SQLite stays the record. Pool edits already on the sheet are applied before the next push. Strategies columns are the performance fields plus `strategy_doc_url`, `layout_mode`, `face_track_rule`, `caption_style_id`, `pacing_profile`, `timeline_blueprint_json`, and `required_assets`. `python3 scripts/seed_strategies.py` upserts the 40 beat blueprints. `python3 scripts/render_queue_worker.py` renders rows whose status is READY with local handlers only. It does not call Gemini.
 
 ## Niche folder
 
