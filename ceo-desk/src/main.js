@@ -416,7 +416,6 @@ function render() {
       <button class="tetra-btn" type="button" data-act="fill-n" ${state.busy ? "disabled" : ""}>Render this many</button>
       <button class="tetra-btn" type="button" data-act="place" ${state.busy ? "disabled" : ""}>Place cadence</button>
       <button class="tetra-btn" type="button" data-act="review" ${state.busy ? "disabled" : ""}>Review</button>
-      <button class="tetra-btn" type="button" data-act="hooks" ${state.busy ? "disabled" : ""}>Hooks</button>
     </section>
 
     <section class="desk__panel" id="settings">
@@ -1316,10 +1315,6 @@ async function onAction(act, btn) {
       const data = await api("/api/review", { project: niche.name })
       state.status = data.status
       setMsg(`Review ran for ${niche.name}.`)
-    } else if (act === "hooks") {
-      const data = await api("/api/hooks", { n: 8 })
-      state.status = data.status
-      setMsg("Hook download finished.")
     } else if (act === "save-settings") {
       const data = await api("/api/settings", {
         project: niche.name,

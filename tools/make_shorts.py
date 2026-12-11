@@ -2409,6 +2409,73 @@ def make_end_card(
     return card, tail
 
 
+def face_hook(video: Path, start: float, end: float, work: Path) -> Path | None:
+    """Silent full-frame slice of this video, aimed at an expressive face."""
+    span = min(hooks.HOLD, max(0.4, end - start))
+    step = 2.0 if end - start <= 40 else 1.0
+    folder = work / "hook-faces"
+    extract_sample_frames(video, start, max(0.2, end - start), folder, fps=step)
+    src_w, src_h = probe_wh(video)
+    best = None
+    best_s = -1.0
+    best_t = start
+    rw = rh = 0.0
+    for i, row in enumerate(detect_faces_dir(folder)):
+        width = float(row.get("width") or 0)
+        height = float(row.get("height") or 0)
+        if width < 2 or height < 2:
+            continue
+        for face in row.get("faces") or []:
+            area = float(face["w"]) * float(face["h"])
+            if area < width * height * 0.012:
+                continue
+            yaw = abs(float(face.get("yaw") or 0))
+            if yaw > 1.05:
+                continue
+            score = (
+                area
+                * (0.35 + float(face.get("open") or 0) * 6 + float(face.get("brow") or 0))
+                * max(0.2, 1 - yaw * 0.45)
+            )
+            if score > best_s:
+                best_s = score
+                best = face
+                best_t = start + i / step
+                rw, rh = width, height
+    t0 = max(start, min(best_t - span * 0.4, max(start, end - span)))
+    if src_w / max(1, src_h) >= W / H:
+        scaled_w = max(W, int(src_w * H / max(1, src_h)))
+        if scaled_w % 2:
+            scaled_w += 1
+        cx = src_w / 2 if best is None or not rw else (float(best["x"]) + float(best["w"]) / 2) * (src_w / rw)
+        x = max(0, min(scaled_w - W, int(round(cx / src_w * scaled_w - W / 2))))
+        if x % 2:
+            x -= 1
+        vf = f"scale={scaled_w}:{H}:flags=lanczos,crop={W}:{H}:{x}:0,setsar=1"
+    else:
+        scaled_h = max(H, int(src_h * W / max(1, src_w)))
+        if scaled_h % 2:
+            scaled_h += 1
+        cy = src_h / 2 if best is None or not rh else (float(best["y"]) + float(best["h"]) / 2) * (src_h / rh)
+        y = max(0, min(scaled_h - H, int(round(cy / src_h * scaled_h - H / 2))))
+        if y % 2:
+            y -= 1
+        vf = f"scale={W}:{scaled_h}:flags=lanczos,crop={W}:{H}:0:{y},setsar=1"
+    dest = work / "face-hook.mp4"
+    try:
+        run(
+            [
+                "ffmpeg", "-y", "-ss", f"{t0:.3f}", "-t", f"{span:.3f}", "-i", str(video),
+                "-an", "-vf", vf, *video_encoder(), "-pix_fmt", "yuv420p", str(dest),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+    except subprocess.CalledProcessError:
+        return None
+    return dest if dest.is_file() else None
+
+
 def composite_top(
     picture: Path,
     cues: list[dict],
@@ -2419,9 +2486,12 @@ def composite_top(
     layout: str | None = None,
     hook: dict | None = None,
     plan: FramingPlan | None = None,
+    video: Path | None = None,
 ) -> None:
     """Burn the opening hook, then the logo and captions.
 
+    The opening is a full-frame slice of this same video when the source is
+    passed. Hook text sits on that slice. The short's audio plays through it.
     On main-bottom (62% video), captions sit centered in the secondary art band.
     The hook is already inside the middle 38% and stays under the logo.
     Aquarius Academy shorts then fade the picture out over the last 1.5 seconds
@@ -2441,12 +2511,14 @@ def composite_top(
             "emphasis": emphasis,
             "clip": None,
         }
+    if video is not None and video.is_file():
+        hook["clip"] = face_hook(video, start, end, work)
     hooked = work / "hooked.mp4"
     opened = hooks.burn(
         picture, hooked,
         hooks.paint(
             hook["words"], hook["style"], hook["shape"], int(hook["emphasis"]),
-            work, viral=hook["kind"] == "viral",
+            work,
         ),
         hook.get("clip"), work,
     )
@@ -2465,7 +2537,7 @@ def composite_top(
     if logo_file and "AA-Logo" in logo_file.name and duration > 1.5:
         card = make_end_card(work, duration, start, logo_file, plan, layout)
     band = (0, MAIN_BOTTOM_TOP) if layout == "main-bottom" else None
-    if hook and hook.get("kind") == "viral" and opened:
+    if opened:
         cues = [
             {**c, "start": max(float(c["start"]), start + opened)}
             for c in cues
@@ -2488,7 +2560,7 @@ def composite_top(
     if logo_file:
         logo_idx = next_idx
         next_idx += 1
-        if hook and hook.get("kind") == "viral":
+        if opened:
             inputs += ["-loop", "1", "-t", f"{duration:.3f}", "-i", str(logo)]
             filters.append(f"[{logo_idx}:v]format=rgba,fade=t=in:st=1:d=0.45:alpha=1[lg]")
             filters.append(f"[{last}][lg]overlay=W-w-36:36:enable='gte(t,1)'[logoed]")
@@ -2533,7 +2605,7 @@ def render_short(video: Path, start: float, end: float, cues: list[dict], plan: 
     picture = work / "picture.mp4"
     render_picture(video, start, end, plan, work, picture, cues=cues)
     layout = "main-bottom" if plan.mode == "main-bottom" else None
-    composite_top(picture, cues, start, end, work, dest, layout=layout, plan=plan)
+    composite_top(picture, cues, start, end, work, dest, layout=layout, plan=plan, video=video)
 
 
 def plan_layout(

@@ -1,6 +1,6 @@
 # CEO status
 
-Updated: 2026-12-11T16:45:08+00:00
+Updated: 2026-12-11T17:45:07+00:00
 
 Gudasol: fill made 0; ready=0/50; Gudasol: cut failed (download missing)
 
@@ -28,10 +28,10 @@ Gudasol: fill made 0; ready=0/50; Gudasol: cut failed (download missing)
 ## Hooks
 
 clips on disk unused=4 used-and-deleted=141
-- Aquarius Academy kinds: ask, cloud, viral
+- Aquarius Academy kinds: ask, cloud
   styles: invert, marker, neon, pill, shadow, stroke
   last review: 2026-12-09T05:15:07+00:00 · keep hook · no hook retire this week
-- Gudasol kinds: ask, cloud, viral
+- Gudasol kinds: ask, cloud
   styles: invert, marker, neon, pill, shadow, stroke
   last review: 2026-12-07T20:39:38+00:00 · keep hook · no hook retire this week
 
@@ -75,11 +75,11 @@ None.
 
 ## Last decisions
 
-- 2026-12-11T16:45:08+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
-- 2026-12-11T16:45:08+00:00 · Aquarius Academy · cutaway · none · pick cutaway with median likes/views 0.0652 | effect none: download missing
-- 2026-12-11T16:35:16+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
-- 2026-12-11T16:35:16+00:00 · Aquarius Academy · cutaway · none · pick cutaway with median likes/views 0.0652 | effect none: download missing
-- 2026-12-11T16:30:08+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
-- 2026-12-11T16:30:08+00:00 · Aquarius Academy · cutaway · none · pick cutaway with median likes/views 0.0652 | effect none: download missing
-- 2026-12-11T16:29:34+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
-- 2026-12-11T16:29:33+00:00 · Aquarius Academy · cutaway · none · pick cutaway with median likes/views 0.0652 | effect none: download missing
+- 2026-12-11T17:45:07+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-11T17:45:06+00:00 · Aquarius Academy · cutaway · none · pick cutaway with median likes/views 0.0652 | effect none: download missing
+- 2026-12-11T17:35:41+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-11T17:35:40+00:00 · Aquarius Academy · cutaway · none · pick cutaway with median likes/views 0.0652 | effect none: download missing
+- 2026-12-11T17:30:16+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-11T17:30:15+00:00 · Aquarius Academy · cutaway · none · pick cutaway with median likes/views 0.0652 | effect none: download missing
+- 2026-12-11T17:20:34+00:00 · Gudasol · full · none · rotate to full until each arm has 4 posts with a 24h read | effect none: download missing
+- 2026-12-11T17:20:34+00:00 · Aquarius Academy · cutaway · none · pick cutaway with median likes/views 0.0652 | effect none: download missing

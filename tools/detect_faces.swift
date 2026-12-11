@@ -25,7 +25,25 @@ func detect(url: URL) -> [String: Any] {
         }.sorted { ($0["w"]! * $0["h"]!) > ($1["w"]! * $1["h"]!) }
     }
 
-    let faceReq = VNDetectFaceRectanglesRequest()
+    func meanY(_ region: VNFaceLandmarkRegion2D?) -> Double {
+        guard let pts = region?.normalizedPoints, !pts.isEmpty else { return 0 }
+        var sum = 0.0
+        for p in pts { sum += Double(p.y) }
+        return sum / Double(pts.count)
+    }
+    func spanY(_ region: VNFaceLandmarkRegion2D?) -> Double {
+        guard let pts = region?.normalizedPoints, pts.count >= 2 else { return 0 }
+        var lo = Double(pts[0].y)
+        var hi = lo
+        for p in pts {
+            let y = Double(p.y)
+            if y < lo { lo = y }
+            if y > hi { hi = y }
+        }
+        return hi - lo
+    }
+
+    let faceReq = VNDetectFaceLandmarksRequest()
     let bodyReq = VNDetectHumanRectanglesRequest()
     let handler = VNImageRequestHandler(cgImage: cg, orientation: .up, options: [:])
     do {
@@ -33,11 +51,27 @@ func detect(url: URL) -> [String: Any] {
     } catch {
         return ["file": url.lastPathComponent, "width": width, "height": height, "faces": [], "humans": []]
     }
+    let faces: [[String: Double]] = (faceReq.results ?? []).map { obs in
+        let r = obs.boundingBox
+        let marks = obs.landmarks
+        let brow = (meanY(marks?.leftEyebrow) + meanY(marks?.rightEyebrow)) / 2
+        let eye = (meanY(marks?.leftEye) + meanY(marks?.rightEye)) / 2
+        return [
+            "x": r.origin.x * width,
+            "y": (1.0 - r.origin.y - r.height) * height,
+            "w": r.width * width,
+            "h": r.height * height,
+            "conf": Double(obs.confidence),
+            "open": spanY(marks?.innerLips),
+            "brow": max(0, brow - eye),
+            "yaw": abs(obs.yaw?.doubleValue ?? 0),
+        ]
+    }.sorted { ($0["w"]! * $0["h"]!) > ($1["w"]! * $1["h"]!) }
     return [
         "file": url.lastPathComponent,
         "width": width,
         "height": height,
-        "faces": boxes(from: faceReq.results ?? []),
+        "faces": faces,
         "humans": boxes(from: bodyReq.results ?? []),
     ]
 }

@@ -340,6 +340,14 @@ def ensure_niche_hooks(conn: sqlite3.Connection, niche: str) -> None:
             "INSERT INTO niche_hooks (niche, slug, pool, updated_at) VALUES (?, ?, ?, ?)",
             (niche, slug, pool, now),
         )
+    conn.execute(
+        """
+        UPDATE niche_hooks
+        SET pool = 'retired', updated_at = ?
+        WHERE niche = ? AND slug = 'kind:viral' AND pool != 'retired'
+        """,
+        (now, niche),
+    )
     conn.commit()
 
 
@@ -386,92 +394,6 @@ def choose_hook(conn: sqlite3.Connection, niche: str, rng: random.Random) -> tup
         shape,
         f"rotate hook {picked[0]}/{picked[1]}/{shape} until each active kind and style has {EFFECT_MIN_SAMPLES} posts with a 24h read",
     )
-
-
-def take_clip(conn: sqlite3.Connection, subject: str) -> tuple[Path | None, str | None, str | None]:
-    """A clip whose title shares a content word with this short. None when none match."""
-    inbox = DATA / "hooks"
-    inbox.mkdir(parents=True, exist_ok=True)
-    want = {
-        w.lower()
-        for w in re.findall(r"[A-Za-z0-9']+", subject or "")
-        if len(w) > 2 and w.lower() not in hooks._STOP
-    }
-    if not want:
-        return None, None, None
-    rows, _notes = hooks.catalog(subject)
-    seen = {item["url"] for item in rows}
-    for row in conn.execute(
-        "SELECT url, source, slug, title FROM hook_clips WHERE used_at IS NULL"
-    ):
-        if row["url"] not in seen:
-            rows.append({
-                "url": row["url"],
-                "source": row["source"] or "",
-                "slug": row["slug"],
-                "title": row["title"] or "",
-            })
-    have = {item["url"] for item in conn.execute("SELECT url FROM hook_clips WHERE used_at IS NOT NULL")}
-    ranked = []
-    for item in rows:
-        if item["url"] in have or hooks.blocked(item["title"], item["slug"]):
-            continue
-        hit = want & set(re.findall(r"[a-z0-9']+", f"{item['title']} {item['slug']}".lower()))
-        if hit:
-            ranked.append((len(hit), item))
-    ranked.sort(key=lambda pair: (-pair[0], pair[1]["slug"]))
-    known = {item["url"] for item in conn.execute("SELECT url FROM hook_clips")}
-    tried = 0
-    for _n, item in ranked:
-        if tried >= 12:
-            break
-        tried += 1
-        path = inbox / f"{item['slug']}.mp4"
-        if not path.is_file() and not hooks.save(item["url"], path):
-            continue
-        span = shorts.probe_duration(path)
-        face = False
-        if 0.4 <= span <= 8:
-            with tempfile.TemporaryDirectory() as td:
-                frame = Path(td) / "f.jpg"
-                try:
-                    shorts.extract_frame(path, min(0.4, max(0.0, span * 0.35)), frame)
-                except subprocess.CalledProcessError:
-                    face = True
-                if frame.is_file() and any(
-                    row.get("faces") for row in shorts.detect_faces_dir(Path(td))
-                ):
-                    face = True
-        if span < 0.4 or span > 8 or face:
-            path.unlink(missing_ok=True)
-            if item["url"] not in known:
-                conn.execute(
-                    """
-                    INSERT INTO hook_clips (url, source, slug, title, fetched_at, used_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (item["url"], item["source"], item["slug"], item["title"], utc_now(), utc_now()),
-                )
-            else:
-                conn.execute(
-                    "UPDATE hook_clips SET used_at = ? WHERE url = ?",
-                    (utc_now(), item["url"]),
-                )
-            conn.commit()
-            known.add(item["url"])
-            have.add(item["url"])
-            continue
-        if item["url"] not in known:
-            conn.execute(
-                """
-                INSERT INTO hook_clips (url, source, slug, title, fetched_at)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (item["url"], item["source"], item["slug"], item["title"], utc_now()),
-            )
-            conn.commit()
-        return path, item["slug"], item["url"]
-    return None, None, None
 
 
 def hook_ratio_samples(conn: sqlite3.Connection, niche: str, arm: str) -> dict[str, list[float]]:
@@ -1953,8 +1875,6 @@ def cut_one(
     strategy_slug = ""
     strategy_note = ""
     hook_key = ""
-    clip_url = None
-    clip_path = None
     with tempfile.TemporaryDirectory(prefix="ceo-") as td:
         work = Path(td)
         try:
@@ -2000,14 +1920,8 @@ def cut_one(
             if hook_kind in hooks.KINDS:
                 kind = hook_kind
                 hook_reason = f"pass hook {kind}/{style}/{shape}"
-            clip_slug = None
-            if kind == "viral":
-                clip_path, clip_slug, clip_url = take_clip(conn, subject)
-                if clip_path is None:
-                    kind = "ask" if "ask" in active_hook_names(conn, niche.name, "kind") else "cloud"
-                    hook_reason = f"{hook_reason}; no viral clip, use {kind}"
             words_hook, emphasis = hooks.phrase(subject, kind, rng)
-            hook_key = f"{kind}/{style}/{shape}" + (f"/{clip_slug}" if clip_slug and kind == "viral" else "")
+            hook_key = f"{kind}/{style}/{shape}"
             dest = out_dir / f"{title_slug}-s{n:02d}-{layout}-{effect}-{kind}.mp4"
             if RENDER["on"]:
                 shorts.on_encode = lambda frac, title=title: mark_render(
@@ -2016,13 +1930,13 @@ def cut_one(
             shorts.composite_top(
                 effected, section_cues, start, end, work, dest, layout=layout,
                 plan=plan,
+                video=video,
                 hook={
                     "kind": kind,
                     "style": style,
                     "shape": shape,
                     "words": words_hook,
                     "emphasis": emphasis,
-                    "clip": clip_path if kind == "viral" else None,
                 },
             )
             try:
@@ -2048,12 +1962,6 @@ def cut_one(
             return None, effect, f"render failed: {exc}"
         finally:
             shorts.on_encode = None
-        if kind == "viral" and clip_url:
-            conn.execute(
-                "UPDATE hook_clips SET used_at = ? WHERE url = ?",
-                (utc_now(), clip_url),
-            )
-            hooks.drop(clip_path)
         print(
             f"rendered {dest.name} {plan.summary()} effect={effect} hook={hook_key} "
             f"strategy={strategy_slug or 'current'} ({hook_reason}) "
@@ -3830,45 +3738,10 @@ def cmd_skool_generate(args: argparse.Namespace) -> int:
     return 0 if result.get("ok") else 1
 
 
-def cmd_hooks(args: argparse.Namespace) -> int:
-    """Download new hook clips, then delete any file that a short already used."""
-    conn = connect()
-    for path in niche_dirs():
-        ensure_niche_hooks(conn, path.name)
-    inbox = DATA / "hooks"
-    inbox.mkdir(parents=True, exist_ok=True)
-    removed = 0
-    for row in conn.execute("SELECT slug FROM hook_clips WHERE used_at IS NOT NULL"):
-        path = inbox / f"{row['slug']}.mp4"
-        if path.is_file():
-            path.unlink()
-            removed += 1
-    rows, notes = hooks.catalog()
-    have = {item["url"] for item in conn.execute("SELECT url FROM hook_clips")}
-    fresh = [item for item in rows if item["url"] not in have and not hooks.blocked(item["title"], item["slug"])]
-    limit = max(1, int(args.n))
-    saved = 0
-    if not fresh:
-        notes.append("no new urls; left used clips in place until a short's words match one")
-    else:
-        for item in fresh[:limit]:
-            path = inbox / f"{item['slug']}.mp4"
-            if not hooks.save(item["url"], path):
-                notes.append(f"miss {item['slug']}")
-                continue
-            conn.execute(
-                """
-                INSERT INTO hook_clips (url, source, slug, title, fetched_at)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (item["url"], item["source"], item["slug"], item["title"], utc_now()),
-            )
-            saved += 1
-    conn.commit()
-    print("\n".join(notes))
-    print(f"saved {saved}; removed {removed} used files")
-    write_status(conn, f"Hook download: saved {saved}, removed {removed} used files.")
-    return 0 if saved or notes else 1
+def cmd_hooks(_: argparse.Namespace) -> int:
+    """Openings are cut from the source video. This does not download clips."""
+    print("Opening is text plus a face from the source video. No outside clips.")
+    return 0
 
 
 def learn_download(url: str, dest: Path) -> bool:
@@ -4402,7 +4275,7 @@ def main() -> int:
     qadd.add_argument("--max", type=int, default=3, help="Shorts to cut from this video (default 3)")
     qrm = sub.add_parser("queue-remove", help="Remove a short from the ready queue")
     qrm.add_argument("short_id")
-    fetch = sub.add_parser("hooks", help="Download a fresh batch of viral hook clips")
+    fetch = sub.add_parser("hooks", help="Openings are cut from the source; this does not download clips")
     fetch.add_argument("--n", type=int, default=8, help="How many new clips to bring in")
     place = sub.add_parser("place", help="Post on cadence for one or every niche, then fill one if low")
     place.add_argument("--project", default=None, help="Niche folder; omit for every niche")

@@ -80,8 +80,9 @@ Keep the niche caption look from `config.json` / `render-styles.json`
 (gold chip, Bebas Neue, up to three words, 220px above the bottom). Title
 prefix and tags come from that niche’s `.env`
 (`YOUTUBE_TITLE_PREFIX`, `YOUTUBE_TAGS`). The main video is the only audio and the only talking head. Support is a
-fractal or sacred still, never a second video. A viral opening clip with a
-face is skipped. Art beats follow the caption times. Every beat runs the kaleidoscope,
+fractal or sacred still, never a second video. The opening two seconds are
+full frame from this same video, aimed at an expressive face, with the
+short's own audio playing. Art beats follow the caption times. Every beat runs the kaleidoscope,
 plus one of prism, wedges, hue, rings, or mirror, plus an edge. The hub
 is a solid point on that picture, not an empty middle. Fractal pictures
 walk the whole set before one repeats. The next beat keeps one of the
@@ -109,40 +110,29 @@ Never retire `none`.
 
 Every short opens with a hook. The letters are Bebas Neue, big, and stacked
 close enough to read as one caption. They ease in (a short scale and fade, no
-bounce) and then hold. Three kinds:
+bounce). Once the letters are readable, a half-second glimmer crosses the
+glyphs: a narrow warm light on the ink only, plus a slight scale. It does not
+fade the words and it does not cover the picture. Then the words hold and fade.
+Two kinds:
 
 - `cloud` — his content words, one line each, the main word a little larger.
-  About two seconds.
+  About two seconds, then a short fade.
 - `ask` — a short question or a choice (`WHAT IS`, `IMAGINE`, `FEEL`,
   `CHOOSE … OR`, `TEACH … BACK`, `WHERE DOES … LIVE`). If he already opens
-  with a question, those words are used. About two seconds.
-- `viral` — a muted clip at full frame that shows something the spoken words
-  actually say. It plays from the first frame to the last frame of that file.
-  It is not cut to two seconds, and the last frame is not frozen to fill two
-  seconds. The lesson picture and the gold captions begin when the clip ends.
-  The `THIS IS …` line may fade while the clip is still playing. The line does
-  not end the clip. On a file shorter than two seconds, the line ends with the
-  clip. The corner logo fades in at 1 second and stays until the end card.
-  The class audio is the only audio.
+  with a question, those words are used. About two seconds, then a short fade.
 
-A viral clip has to share a content word with this short (the same words
-`cloud` would keep: title and slug, not a stop word). The next unused file is
-not a match. A file that shares no content word is not used. A file shorter
-than 0.4 seconds or longer than 8 seconds is not an opening hook; skip it and
-keep searching. If nothing related is playable, the short uses `ask` instead,
-or `cloud` when `ask` is retired.
-
-Search every live library, then search further by those content words. Do not
-stop at the three hook libraries already wired. A source counts when a fetch
-returns a playable video file and a title that can be matched to the spoken
-words. A page with no file is a miss. When a short is cut, search the extra
-libraries below by that short's content words before reusing an old clip.
-Reuse an old clip only when its title still matches this short.
+Under the text, the first two seconds are a full-frame slice of the video
+this short is cut from. No stock clip and no other file. The slice prefers a
+moment in that window where the face is large, toward the camera, and the
+mouth or brows are open. If no face qualifies, the slice is the start of the
+window, centered. The slice has no audio of its own. The short's audio plays
+from the first frame. Gold captions begin when that slice ends. The corner
+logo fades in at 1 second and stays until the end card.
 
 The callout look is one of six editor styles: `stroke`, `pill`, `invert`,
 `marker`, `neon`, `shadow`. `run` rotates the least-posted kind and style.
 `review` retires a style under 60% of the best style after 4 qualified
-reads, and never leaves fewer than 5 styles or 2 kinds.
+reads, and never leaves fewer than 5 styles or 2 kinds. `viral` stays retired.
 
 ## End card
 
@@ -159,25 +149,10 @@ to right. The last 0.1 seconds keep only the centered logo and
 
 ```bash
 python3 tools/ceo.py hooks
-python3 tools/ceo.py hooks --n 8
 ```
 
-`hooks` reads the live libraries, downloads clips that are not already in
-`hook_clips`, and writes them to `data/hooks/` (gitignored). A short deletes
-its clip after the file is burned. The row stays, with `used_at` set, so the
-same url is not treated as new. When the live list has nothing new, `hooks`
-does not refresh an unrelated clip. A later short may reuse a used clip only
-when that title matches its spoken words. Skip titles that name a baby, a child, an
-injury, vomit, or blood.
-
-Libraries that serve a file: AISEO `download?clip=0` through `230`,
-viralhookmaster `/hooks/{slug}.mp4`, and the HighConvert shopify mp4s.
-Search by the spoken content words on Mixkit
-`/free-stock-video/{word}/` (`{id}-720.mp4`, title from the image alt) and
-Coverr `/s?q={word}` (title from the file slug, `360p.mp4`).
-`goviralhooks.com/library` returned HTTP 500. `viralhooks.org/tools/video-editor`
-is an editor page with no clip files. `viralhooks.io` returned no files.
-Add another library only after a fetch returns a playable file and a title.
+`hooks` does not download clips. The opening is cut from the source while the
+short is rendered.
 
 ## Guardrails
 
@@ -187,6 +162,5 @@ Add another library only after a fetch returns a playable file and a title.
 - Cadence is per niche in `settings`: default 5 shorts a Chicago day, 2 hours
   between shorts, ready buffer of 50.
 - Ask before paying, signing up, messaging anyone, or changing a profile.
-- Do not delete `sources/`. Clean render temps, and delete a hook clip
-  after the short that used it is written.
+- Do not delete `sources/`. Clean render temps.
 - Secrets stay in each niche’s `.env` / Actions secrets and are never printed.
