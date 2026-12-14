@@ -947,11 +947,14 @@ def source_path(niche: Path, youtube_id: str) -> Path:
 
 
 def ytdlp_bin() -> str | None:
-    found = shutil.which("yt-dlp")
-    if found:
-        return found
-    for candidate in ("/usr/local/bin/yt-dlp", "/opt/homebrew/bin/yt-dlp"):
-        if Path(candidate).is_file():
+    for candidate in (
+        shutil.which("yt-dlp"),
+        str(Path(sys.executable).with_name("yt-dlp")),
+        "/Library/Frameworks/Python.framework/Versions/3.10/bin/yt-dlp",
+        "/usr/local/bin/yt-dlp",
+        "/opt/homebrew/bin/yt-dlp",
+    ):
+        if candidate and Path(candidate).is_file():
             return candidate
     return None
 
@@ -962,8 +965,10 @@ def download_source(url: str, dest: Path, span: tuple[float, float] | None = Non
     An .m4a dest is audio. Anything else is an AVC mp4 at 720p or smaller.
     While a render is on, the meter label tracks yt-dlp's own percent.
     """
+    RENDER["err"] = ""
     ytdlp = ytdlp_bin()
     if not ytdlp:
+        RENDER["err"] = "yt-dlp missing"
         return False
     dest.parent.mkdir(parents=True, exist_ok=True)
     cmd = [ytdlp, "--no-playlist", "--newline", "--no-warnings"]
@@ -972,8 +977,6 @@ def download_source(url: str, dest: Path, span: tuple[float, float] | None = Non
     if dest.suffix.lower() == ".m4a":
         cmd += ["-f", "ba[ext=m4a]/ba/b", "-o", str(dest)]
     else:
-        if span:
-            cmd.append("--force-keyframes-at-cuts")
         cmd += [
             "-f", "bv*[height<=720][vcodec^=avc1][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b",
             "--merge-output-format", "mp4",
@@ -985,11 +988,17 @@ def download_source(url: str, dest: Path, span: tuple[float, float] | None = Non
     span_s = (span[1] - span[0]) if span else 0.0
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    except OSError:
+    except OSError as exc:
+        RENDER["err"] = str(exc).strip().splitlines()[-1][:240]
         return False
     assert proc.stdout is not None
     for line in proc.stdout:
-        sys.stderr.write(line if line.endswith("\n") else line + "\n")
+        shown = line if line.endswith("\n") else line + "\n"
+        sys.stderr.write(shown)
+        if "403" in shown or "Forbidden" in shown or "No such file" in shown:
+            RENDER["err"] = shown.strip()[:240]
+        elif shown.strip().startswith("ERROR") and "403" not in RENDER["err"] and "Forbidden" not in RENDER["err"]:
+            RENDER["err"] = shown.strip()[:240]
         found = re.search(r"\[download\]\s+(\d+(?:\.\d+)?)%", line)
         clock = re.search(r"time=(\d+):(\d\d):(\d\d(?:\.\d+)?)", line)
         got = None
@@ -1002,9 +1011,45 @@ def download_source(url: str, dest: Path, span: tuple[float, float] | None = Non
         if got is not None and RENDER["on"]:
             got = max(0.0, min(100.0, got))
             mark_render(0.04 + 0.08 * (got / 100.0), f"{base} {int(got)}%")
-    if proc.wait() != 0:
+    if proc.wait() != 0 or not dest.is_file():
+        if not RENDER["err"]:
+            RENDER["err"] = "download missing"
         return False
-    return dest.is_file()
+    return True
+
+
+def take_face(niche: Path, dest: Path) -> bool:
+    """Download a short YouTube clip that shows a face. Fall back to a video already in the niche."""
+    for row in search_youtube("close up person talking to camera", 6):
+        found = re.search(r"([\w-]{11})", str(row.get("id") or "")) or re.search(
+            r"([\w-]{11})", str(row.get("url") or "")
+        )
+        if not found:
+            continue
+        if dest.exists():
+            dest.unlink()
+        if not download_source(f"https://www.youtube.com/watch?v={found.group(1)}", dest, (0.0, 15.0)):
+            continue
+        if shorts.clip_has_face(dest):
+            print(f"face b-roll {found.group(1)}")
+            return True
+        dest.unlink(missing_ok=True)
+    local = [
+        path for path in niche.rglob("*.mp4")
+        if path.is_file() and ".qa-" not in path.name and path.stat().st_size > 80_000
+    ]
+    local.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+    for path in local[:8]:
+        if not shorts.clip_has_face(path, 1.0):
+            continue
+        proc = subprocess.run(
+            ["ffmpeg", "-y", "-ss", "1", "-t", "15", "-i", str(path), "-an", *shorts.video_encoder(), str(dest)],
+            capture_output=True,
+        )
+        if proc.returncode == 0 and dest.is_file():
+            print(f"face b-roll from {path.name}")
+            return True
+    return False
 
 
 def search_youtube(term: str, limit: int = 8) -> list[dict[str, Any]]:
@@ -1628,7 +1673,7 @@ def scout_source(
     if only_id:
         queued = conn.execute(
             """
-            SELECT id, youtube_id, title, shorts_max, duration_sec FROM sources
+            SELECT id, youtube_id, title, shorts_max, duration_sec, status FROM sources
             WHERE id = ? AND niche = ?
             """,
             (only_id, niche.name),
@@ -1636,7 +1681,7 @@ def scout_source(
     else:
         queued = conn.execute(
             """
-            SELECT id, youtube_id, title, shorts_max, duration_sec FROM sources
+            SELECT id, youtube_id, title, shorts_max, duration_sec, status FROM sources
             WHERE niche = ? AND status IN ('new', 'download_failed')
             ORDER BY CASE WHEN source_pos IS NULL THEN 1 ELSE 0 END, source_pos, found_at, id
             """,
@@ -1649,6 +1694,8 @@ def scout_source(
             conn.commit()
             continue
         dest = source_path(niche, waiting["youtube_id"])
+        if not only_id and waiting["status"] == "download_failed" and not dest.is_file():
+            continue
         if not dest.is_file():
             title = waiting["title"] or waiting["youtube_id"]
             watch = f"https://www.youtube.com/watch?v={waiting['youtube_id']}"
@@ -1823,9 +1870,11 @@ def cut_one(
             if RENDER["on"]:
                 mark_render(0.04, f"🎬 {title} · downloading")
             if not download_source(watch, heard, (0.0, 600.0)):
-                conn.execute("UPDATE sources SET status = 'download_failed' WHERE id = ?", (source_id,))
-                conn.commit()
-                return None, fxcat.CONTROL_SLUG, "download missing"
+                err = RENDER["err"] or "download missing"
+                if not any(bit in err for bit in ("Unable to download API page", "urlopen error", "CERTIFICATE", "timed out", "Temporary failure", "403", "Forbidden", "No such file")):
+                    conn.execute("UPDATE sources SET status = 'download_failed' WHERE id = ?", (source_id,))
+                    conn.commit()
+                return None, fxcat.CONTROL_SLUG, err
     apply_niche_style(niche)
     ensure_niche_effects(conn, niche.name)
     ensure_niche_hooks(conn, niche.name)
@@ -1884,7 +1933,11 @@ def cut_one(
                 origin = max(0.0, start - 1.0)
                 span_path = work / "span.mp4"
                 if not download_source(watch, span_path, (origin, end + 1.0)):
-                    return None, effect, "download missing"
+                    err = RENDER["err"] or "download missing"
+                    if not any(bit in err for bit in ("Unable to download API page", "urlopen error", "CERTIFICATE", "timed out", "Temporary failure", "403", "Forbidden", "No such file")):
+                        conn.execute("UPDATE sources SET status = 'download_failed' WHERE id = ?", (source_id,))
+                        conn.commit()
+                    return None, effect, err
                 words = [
                     {**w, "start": float(w["start"]) - origin, "end": float(w["end"]) - origin}
                     for w in words
@@ -1902,6 +1955,19 @@ def cut_one(
             plan = shorts.plan_layout(
                 video, start, end, layout, work, support=support, words=words,
             )
+            hit = plan.stats.get("hit_rate")
+            needs_face = plan.reason in ("no-samples", "few-faces", "no-samples-center") or (
+                hit is not None and float(hit) < 0.28
+            )
+            if not needs_face and hit is None:
+                needs_face = not shorts.clip_has_face(video, start, end - start)
+            if needs_face:
+                borrowed = work / "face-broll.mp4"
+                if RENDER["on"]:
+                    mark_render(0.30, f"🎬 {title} · finding a face")
+                if not take_face(niche, borrowed):
+                    return None, effect, "no face"
+                plan = shorts.FramingPlan("face", "borrowed face", support=borrowed, stats={"hit_rate": 1})
             picture = work / "picture.mp4"
             if RENDER["on"]:
                 shorts.on_encode = lambda frac, title=title: mark_render(
@@ -1939,6 +2005,8 @@ def cut_one(
                     "emphasis": emphasis,
                 },
             )
+            if plan.mode == "face" and plan.support is not None and plan.support.is_file():
+                plan.support.unlink()
             try:
                 strategy_slug, strategy_note = strategies.assign(conn, niche.name)
                 if strategy_slug:
@@ -2090,6 +2158,8 @@ def link_for(platform: str, platform_id: str | None, url: str | None = None, res
     if isinstance(result, (dict, list)):
         for found in re.findall(r"https://[^\"\\\s]+", json.dumps(result)):
             host = found.lower()
+            if platform == "pinterest" and "pinterest.com" not in host:
+                continue
             if any(
                 name in host
                 for name in (
@@ -3251,6 +3321,11 @@ def place_short(
         print(f"missing file for short {short_id}: {path}")
         return []
     path = share.smaller_mp4(path)
+    if not shorts.clip_has_face(path) and not shorts.clip_has_face(path, 20):
+        print(f"skip short {short_id}: no face in the picture")
+        conn.execute("UPDATE shorts SET status = 'no_face' WHERE id = ?", (short_id,))
+        conn.commit()
+        return []
     done: list[str] = []
     for name in required:
         if conn.execute(
@@ -3258,6 +3333,17 @@ def place_short(
             (short_id, name),
         ).fetchone():
             clear_post_error(conn, short_id, name)
+            continue
+        held = conn.execute(
+            """
+            SELECT until_at FROM pauses
+            WHERE niche = ? AND platform = ? AND until_at > ?
+            ORDER BY until_at DESC LIMIT 1
+            """,
+            (niche.name, name, utc_now()),
+        ).fetchone()
+        if held:
+            print(f"skip {name}: paused until {held['until_at']}")
             continue
         try:
             if client is None:
@@ -3323,6 +3409,18 @@ def place_short(
         except (Exception, SystemExit) as exc:
             print(f"{name} failed for short {short_id}: {exc}")
             record_post_error(conn, short_id, name, str(exc))
+            if name == "tiktok" and "spam_risk_too_many_pending_share" in str(exc):
+                until = datetime.combine(
+                    datetime.now(ZoneInfo("America/Chicago")).date() + timedelta(days=1),
+                    datetime.min.time(),
+                    ZoneInfo("America/Chicago"),
+                ).astimezone(timezone.utc).replace(microsecond=0).isoformat()
+                conn.execute(
+                    "INSERT INTO pauses (niche, platform, until_at, reason) VALUES (?, ?, ?, ?)",
+                    (niche.name, name, until, "spam_risk_too_many_pending_share"),
+                )
+                conn.commit()
+                print(f"tiktok paused until {until}")
             continue
         pid = None
         url = None
@@ -3357,24 +3455,47 @@ def place_short(
         ).fetchone():
             clear_post_error(conn, short_id, "socialbee")
         else:
-            try:
-                title, description, tags = caption_for(conn, short_id, "facebook")
-                sent = socialbee_webhook.deliver(path, title, description, tags)
-                conn.execute(
-                    """
-                    INSERT INTO posts (short_id, platform, platform_id, url, caption, posted_at, channel_id, channel_title)
-                    VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)
-                    """,
-                    (short_id, "socialbee", None, sent.get("media_url"), title, utc_now()),
-                )
-                conn.execute("UPDATE shorts SET status = 'posted' WHERE id = ?", (short_id,))
-                conn.commit()
-                clear_post_error(conn, short_id, "socialbee")
-                print(f"short {short_id} accepted by Make for socialbee")
-                done.append("socialbee")
-            except (Exception, SystemExit) as exc:
-                print(f"socialbee failed for short {short_id}: {exc}")
-                record_post_error(conn, short_id, "socialbee", str(exc))
+            held = conn.execute(
+                """
+                SELECT until_at FROM pauses
+                WHERE niche = ? AND platform = 'socialbee' AND until_at > ?
+                ORDER BY until_at DESC LIMIT 1
+                """,
+                (niche.name, utc_now()),
+            ).fetchone()
+            if held:
+                print(f"skip socialbee: paused until {held['until_at']}")
+            else:
+                try:
+                    title, description, tags = caption_for(conn, short_id, "facebook")
+                    sent = socialbee_webhook.deliver(path, title, description, tags)
+                    conn.execute(
+                        """
+                        INSERT INTO posts (short_id, platform, platform_id, url, caption, posted_at, channel_id, channel_title)
+                        VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)
+                        """,
+                        (short_id, "socialbee", None, sent.get("media_url"), title, utc_now()),
+                    )
+                    conn.execute("UPDATE shorts SET status = 'posted' WHERE id = ?", (short_id,))
+                    conn.commit()
+                    clear_post_error(conn, short_id, "socialbee")
+                    print(f"short {short_id} accepted by Make for socialbee")
+                    done.append("socialbee")
+                except (Exception, SystemExit) as exc:
+                    print(f"socialbee failed for short {short_id}: {exc}")
+                    record_post_error(conn, short_id, "socialbee", str(exc))
+                    if "litterbox HTTP 500" in str(exc):
+                        until = datetime.combine(
+                            datetime.now(ZoneInfo("America/Chicago")).date() + timedelta(days=1),
+                            datetime.min.time(),
+                            ZoneInfo("America/Chicago"),
+                        ).astimezone(timezone.utc).replace(microsecond=0).isoformat()
+                        conn.execute(
+                            "INSERT INTO pauses (niche, platform, until_at, reason) VALUES (?, ?, ?, ?)",
+                            (niche.name, "socialbee", until, "litterbox HTTP 500"),
+                        )
+                        conn.commit()
+                        print(f"socialbee paused until {until}")
     return done
 
 
@@ -3493,6 +3614,39 @@ def refresh_study(conn: sqlite3.Connection, niche: Path, force: bool = False) ->
             "channel": project["channel_title"] if project else "",
             "channel_id": project["channel_id"] if project else "",
         })
+    blind = [item["url"] for item in own if item.get("views") is None]
+    if blind:
+        live = {row["id"]: row for row in youtube_stats(blind)}
+        for item in own:
+            got = live.get(item["id"])
+            if not got or got.get("views") is None:
+                continue
+            item["views"] = got["views"]
+            if got.get("likes") is not None:
+                item["likes"] = got["likes"]
+    channel_id = project["channel_id"] if project and project["channel_id"] else ""
+    if len([item for item in own if item.get("views") is not None]) < 6 and channel_id:
+        seen = {item["id"] for item in own}
+        extra = []
+        for video in strategies.ytdlp_json(f"https://www.youtube.com/channel/{channel_id}/shorts", 15):
+            if video.get("id") and video["id"] not in seen:
+                video["is_short"] = True
+                extra.append(video)
+                seen.add(video["id"])
+        if extra:
+            live = {row["id"]: row for row in youtube_stats([item["url"] for item in extra])}
+            for video in extra:
+                got = live.get(video["id"])
+                if not got or got.get("views") is None:
+                    continue
+                video["views"] = got["views"]
+                if got.get("likes") is not None:
+                    video["likes"] = got["likes"]
+                if got.get("uploaded"):
+                    video["uploaded"] = got["uploaded"]
+                if got.get("duration"):
+                    video["duration"] = got["duration"]
+            own.extend(extra)
     note = strategies.discover(
         conn,
         niche.name,
@@ -3532,20 +3686,24 @@ def fill_one(
         (utc_now(), niche.name, layout, term, reason, None),
     )
     conn.commit()
-    source_id = scout_source(conn, niche, terms_doc, source_id)
-    if not source_id:
-        return None, f"{niche.name}: no source available"
-    short_id, effect, effect_reason = cut_one(
-        conn, niche, source_id, layout, terms_doc["on_lane"]
-    )
-    conn.execute(
-        "UPDATE decisions SET effect = ?, reason = ? WHERE id = (SELECT MAX(id) FROM decisions WHERE niche = ?)",
-        (effect, f"{reason} | effect {effect}: {effect_reason}", niche.name),
-    )
-    conn.commit()
-    if not short_id:
-        return None, f"{niche.name}: cut failed ({effect_reason})"
-    return short_id, f"{niche.name}: filled short {short_id} layout={layout} effect={effect}"
+    pinned = source_id
+    while True:
+        source_id = scout_source(conn, niche, terms_doc, pinned)
+        if not source_id:
+            return None, f"{niche.name}: no source available"
+        short_id, effect, effect_reason = cut_one(
+            conn, niche, source_id, layout, terms_doc["on_lane"]
+        )
+        conn.execute(
+            "UPDATE decisions SET effect = ?, reason = ? WHERE id = (SELECT MAX(id) FROM decisions WHERE niche = ?)",
+            (effect, f"{reason} | effect {effect}: {effect_reason}", niche.name),
+        )
+        conn.commit()
+        if short_id:
+            return short_id, f"{niche.name}: filled short {short_id} layout={layout} effect={effect}"
+        failed = conn.execute("SELECT status FROM sources WHERE id = ?", (source_id,)).fetchone()
+        if pinned or not failed or failed["status"] != "download_failed":
+            return None, f"{niche.name}: cut failed ({effect_reason})"
 
 
 def place_niche(conn: sqlite3.Connection, niche: Path, *, fill_if_low: bool = True) -> str:
@@ -3595,7 +3753,7 @@ def place_niche(conn: sqlite3.Connection, niche: Path, *, fill_if_low: bool = Tr
     last = None
     for row in conn.execute(
         """
-        SELECT MIN(p.posted_at) AS first_at FROM posts p
+        SELECT MAX(p.posted_at) AS first_at FROM posts p
         JOIN shorts s ON s.id = p.short_id
         JOIN sources src ON src.id = s.source_id
         WHERE src.niche = ?
@@ -3660,7 +3818,15 @@ def place_niche(conn: sqlite3.Connection, niche: Path, *, fill_if_low: bool = Tr
                 + f"; today {today_n + (1 if placed else 0)}/{posts_per_day}"
             )
     if open_id and open_id != started:
-        placed += place_short(conn, niche, open_id, required, client, local)
+        first = parse_time(conn.execute(
+            "SELECT MIN(posted_at) FROM posts WHERE short_id = ?", (open_id,)
+        ).fetchone()[0])
+        if (first and first.astimezone(tz).date() == day) or (
+            today_n < posts_per_day
+            and not (last and now - last < gap)
+            and not pause_active(conn, niche.name)
+        ):
+            placed += place_short(conn, niche, open_id, required, client, local)
         have = {
             item["platform"]
             for item in conn.execute("SELECT platform FROM posts WHERE short_id = ?", (open_id,))
@@ -3710,10 +3876,21 @@ def cmd_place(args: argparse.Namespace) -> int:
     finally:
         fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
         lock.close()
-    for niche in niches:
-        cmd_fill(argparse.Namespace(
-            project=niche.name, all=True, count=None, source_id=None, note="",
-        ))
+    lock_path = ROOT / "nango" / "fill.lock"
+    lock = lock_path.open("a")
+    try:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("fill already running")
+        return 0
+    try:
+        for niche in niches:
+            cmd_fill(argparse.Namespace(
+                project=niche.name, all=True, count=None, source_id=None, note="",
+            ))
+    finally:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        lock.close()
     return 0
 
 

@@ -4,7 +4,7 @@
 # during the fill, so a long render does not block the next post.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-export PATH="/usr/local/bin:/opt/homebrew/bin:/Users/fresh/miniforge3/x86/bin:$PATH"
+export PATH="/Library/Frameworks/Python.framework/Versions/3.10/bin:/usr/local/bin:/opt/homebrew/bin:/Users/fresh/miniforge3/x86/bin:$PATH"
 export PYTHONUNBUFFERED=1
 PYTHON="${CEO_PYTHON:-/Users/fresh/miniforge3/x86/bin/python3}"
 if [[ ! -x "$PYTHON" ]]; then

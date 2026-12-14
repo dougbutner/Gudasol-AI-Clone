@@ -41,6 +41,7 @@ const state = {
   ideasLoading: "",
   learn: null,
   learnForm: null,
+  picks: { short: new Set(), source: new Set() },
 }
 
 mountTetraChrome({
@@ -231,6 +232,7 @@ function shortCard(short, nextId, queueIds) {
   return `
               <article class="desk__short${short.id === nextId ? " is-next" : ""}" data-short="${short.id}">
                 <div class="desk__short-head">
+                  <label class="desk__pick"><input type="checkbox" data-pick="short" data-id="${short.id}" ${state.picks.short.has(short.id) ? "checked" : ""} /></label>
                   <div>
                     ${short.id === nextId ? `<p class="desk__next">Next up</p>` : ""}
                     ${
@@ -491,13 +493,18 @@ function render() {
       </div>
       <div class="desk__order-wrap">
         <h3>Video order</h3>
-        <p class="desk__short-meta">Top video is next. Drag to reorder.</p>
+        <p class="desk__short-meta">Top video is next. Drag to reorder. Check rows to delete several at once.</p>
+        <div class="desk__actions">
+          <button class="tetra-btn" type="button" data-act="pick-all" data-kind="source" data-ids="${sources.map((source) => source.id).join(",")}" ${state.busy || !sources.length ? "disabled" : ""}>${sources.length && sources.every((source) => state.picks.source.has(source.id)) ? "Clear" : "Select all"}</button>
+          <button class="tetra-btn" type="button" data-act="remove-picked" data-kind="source" ${state.busy || !state.picks.source.size ? "disabled" : ""}>Delete selected${state.picks.source.size ? ` (${state.picks.source.size})` : ""}</button>
+        </div>
         ${
           sources.length
             ? `<ol class="desk__order">${sources
                 .map(
                   (source, index) => `
               <li draggable="true" data-sid="${source.id}" class="${nextSource && source.id === nextSource.id ? "is-next" : ""}">
+                <label class="desk__pick"><input type="checkbox" data-pick="source" data-id="${source.id}" ${state.picks.source.has(source.id) ? "checked" : ""} /></label>
                 <span class="desk__order-n">${nextSource && source.id === nextSource.id ? "🎬 Next" : index + 1}</span>
                 <span class="desk__order-title">${esc(source.title || source.youtube_id)}</span>
                 <span class="desk__order-meta">${source.made}/${source.shorts_max}${source.status === "download_failed" ? " · failed" : ""}</span>
@@ -513,6 +520,10 @@ function render() {
 
     <section class="desk__panel">
       <h2>Shorts</h2>
+      <div class="desk__actions">
+        <button class="tetra-btn" type="button" data-act="pick-all" data-kind="short" data-ids="${shown.map((short) => short.id).join(",")}" ${state.busy || !shown.length ? "disabled" : ""}>${shown.length && shown.every((short) => state.picks.short.has(short.id)) ? "Clear" : "Select all"}</button>
+        <button class="tetra-btn" type="button" data-act="remove-picked" data-kind="short" ${state.busy || !state.picks.short.size ? "disabled" : ""}>Delete selected${state.picks.short.size ? ` (${state.picks.short.size})` : ""}</button>
+      </div>
       ${
         shown.length
           ? shown.map((short) => shortCard(short, nextId, queueIds)).join("")
@@ -527,6 +538,7 @@ function render() {
                 .map(
                   (short, index) => `
               <li draggable="true" data-qid="${short.id}" class="${index === 0 ? "is-next" : ""}">
+                <label class="desk__pick"><input type="checkbox" data-pick="short" data-id="${short.id}" ${state.picks.short.has(short.id) ? "checked" : ""} /></label>
                 <span class="desk__order-n">${index === 0 ? "Next" : index + 1}</span>
                 <span class="desk__order-title">${esc(short.post_title || short.title || "untitled")}</span>
                 <button class="tetra-btn" type="button" data-act="remove" data-id="${short.id}" ${state.busy ? "disabled" : ""}>Delete</button>
@@ -1041,6 +1053,8 @@ function bind() {
       state.ideasLoading = ""
       state.editId = 0
       state.copy = null
+      state.picks.short.clear()
+      state.picks.source.clear()
       render()
       if (location.hash === "#learn") {
         const name = state.niche
@@ -1061,10 +1075,19 @@ function bind() {
   app.querySelectorAll("[data-act]").forEach((btn) => {
     btn.addEventListener("click", () => onAction(btn.getAttribute("data-act"), btn))
   })
+  app.querySelectorAll("[data-pick]").forEach((box) => {
+    box.addEventListener("change", () => {
+      const bag = state.picks[box.getAttribute("data-pick")]
+      const id = Number(box.getAttribute("data-id"))
+      if (box.checked) bag.add(id)
+      else bag.delete(id)
+      render()
+    })
+  })
   let fromId = ""
   app.querySelectorAll("[data-qid]").forEach((row) => {
     row.addEventListener("dragstart", (event) => {
-      if (event.target.closest("button")) {
+      if (event.target.closest("button, input, label")) {
         event.preventDefault()
         return
       }
@@ -1089,13 +1112,13 @@ function bind() {
       commitOrder(ids)
     })
   })
-  app.querySelectorAll(".desk__order button").forEach((btn) => {
+  app.querySelectorAll(".desk__order button, .desk__pick").forEach((btn) => {
     btn.addEventListener("mousedown", (event) => event.stopPropagation())
   })
   let fromSource = ""
   app.querySelectorAll("[data-sid]").forEach((row) => {
     row.addEventListener("dragstart", (event) => {
-      if (event.target.closest("button")) {
+      if (event.target.closest("button, input, label")) {
         event.preventDefault()
         return
       }
@@ -1247,6 +1270,15 @@ async function onAction(act, btn) {
     })
     return
   }
+  if (act === "pick-all") {
+    const kind = btn.getAttribute("data-kind")
+    const ids = (btn.getAttribute("data-ids") || "").split(",").map(Number).filter((id) => id)
+    const bag = state.picks[kind]
+    const allOn = ids.length && ids.every((id) => bag.has(id))
+    ids.forEach((id) => (allOn ? bag.delete(id) : bag.add(id)))
+    render()
+    return
+  }
   if (state.busy && act !== "refresh" && act !== "skool-refresh" && act !== "promo-refresh") return
   const niche = currentNiche()
   const draft = {
@@ -1365,11 +1397,25 @@ async function onAction(act, btn) {
     } else if (act === "remove") {
       const data = await api("/api/queue/remove", { short_id: draft.short_id })
       state.status = data.status
+      state.picks.short.delete(draft.short_id)
       setMsg(`Removed short ${draft.short_id}.`)
     } else if (act === "remove-source") {
       const data = await api("/api/sources/remove", { source_id: draft.short_id })
       state.status = data.status
+      state.picks.source.delete(draft.short_id)
       setMsg(`Removed that video from the render queue.`)
+    } else if (act === "remove-picked") {
+      const kind = btn.getAttribute("data-kind") === "source" ? "source" : "short"
+      const ids = [...state.picks[kind]]
+      if (!ids.length) throw new Error("Select at least one.")
+      for (const id of ids) {
+        const data = kind === "source"
+          ? await api("/api/sources/remove", { source_id: id })
+          : await api("/api/queue/remove", { short_id: id })
+        state.status = data.status
+        state.picks[kind].delete(id)
+      }
+      setMsg(kind === "source" ? `Removed ${ids.length} videos.` : `Removed ${ids.length} shorts.`)
     } else if (act === "to-top" || act === "to-bottom") {
       const data = await api("/api/queue/order", { project: niche.name, ids: draft.ids })
       state.status = data.status

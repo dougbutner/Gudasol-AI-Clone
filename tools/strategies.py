@@ -14,7 +14,9 @@ import os
 import re
 import shutil
 import sqlite3
+import ssl
 import subprocess
+import sys
 import tempfile
 import urllib.parse
 import urllib.request
@@ -22,6 +24,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+try:
+    import certifi
+except ImportError:
+    certifi = None
+
+_SSL = ssl.create_default_context(cafile=certifi.where()) if certifi else ssl.create_default_context()
 ROOT = Path(__file__).resolve().parents[1]
 INBOX = ROOT / "data" / "hyperframes" / "inbox"
 CACHE = ROOT / "data" / "hyperframes" / "inventory.json"
@@ -317,9 +325,9 @@ def _median(vals: list[float]) -> float | None:
 def _is_short(video: dict[str, Any]) -> bool:
     dur = video.get("duration")
     try:
-        if dur is not None and dur != "" and float(dur) > 60:
+        if dur is not None and dur != "" and float(dur) > 180:
             return False
-        if dur is not None and dur != "" and 0 < float(dur) <= 60:
+        if dur is not None and dur != "" and 0 < float(dur) <= 180:
             return True
     except (TypeError, ValueError):
         pass
@@ -450,11 +458,14 @@ def _upsert_study(
 
 
 def ytdlp_bin() -> str | None:
-    found = shutil.which("yt-dlp")
-    if found:
-        return found
-    for candidate in ("/usr/local/bin/yt-dlp", "/opt/homebrew/bin/yt-dlp"):
-        if Path(candidate).is_file():
+    for candidate in (
+        shutil.which("yt-dlp"),
+        str(Path(sys.executable).with_name("yt-dlp")),
+        "/Library/Frameworks/Python.framework/Versions/3.10/bin/yt-dlp",
+        "/usr/local/bin/yt-dlp",
+        "/opt/homebrew/bin/yt-dlp",
+    ):
+        if candidate and Path(candidate).is_file():
             return candidate
     return None
 
@@ -1295,7 +1306,7 @@ def _sheet_token(info: dict[str, Any], scope: str = "https://www.googleapis.com/
         "assertion": assertion,
     }).encode()
     req = urllib.request.Request(token_uri, data=body, method="POST")
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urllib.request.urlopen(req, timeout=30, context=_SSL) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
     token = str(payload.get("access_token") or "")
     if not token:
@@ -1311,7 +1322,7 @@ def _sheet_request(token: str, method: str, url: str, payload: dict[str, Any] | 
         method=method,
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=40) as resp:
+    with urllib.request.urlopen(req, timeout=40, context=_SSL) as resp:
         raw = resp.read().decode("utf-8")
     return json.loads(raw) if raw else {}
 

@@ -465,6 +465,20 @@ button.desk__chip {
   flex: none;
 }
 
+.desk__pick {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin: 0;
+}
+
+.desk__pick input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--tetra-green);
+}
+
 .desk__next-video {
   flex: 1 0 100%;
   margin: 0;

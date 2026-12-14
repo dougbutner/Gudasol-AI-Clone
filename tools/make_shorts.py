@@ -147,6 +147,24 @@ def encode(cmd, seconds, cwd):
         raise subprocess.CalledProcessError(code, cmd, stderr=err)
 
 
+def clip_has_face(path: Path, start: float = 0.0, seconds: float = 6.0) -> bool:
+    """True when a person is in frame. A file that cannot be opened does not count as faceless."""
+    try:
+        dur = probe_duration(path)
+        src_w, src_h = probe_wh(path)
+    except Exception:
+        return True
+    end = min(dur, start + max(0.5, seconds))
+    if dur < 0.4 or end <= start:
+        return True
+    with tempfile.TemporaryDirectory(prefix="face-") as td:
+        plan = plan_framing(path, start, end, src_w, src_h, Path(td), seed="face")
+    hit = plan.stats.get("hit_rate")
+    if hit is None:
+        return plan.reason not in ("no-samples", "few-faces", "no-samples-center")
+    return float(hit) >= 0.28
+
+
 def probe_duration(path: Path) -> float:
     out = subprocess.check_output(
         [
@@ -1973,7 +1991,15 @@ def render_picture(
     inputs = ["-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", str(video)]
     filters: list[str] = []
 
-    if plan.mode == "main-bottom":
+    if plan.mode == "face" and plan.support is not None and plan.support.is_file():
+        inputs = [
+            "-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", str(video),
+            "-stream_loop", "-1", "-t", f"{duration:.3f}", "-i", str(plan.support),
+        ]
+        filters = [
+            f"[1:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1[vout]",
+        ]
+    elif plan.mode == "main-bottom":
         # Prefer sacred-on-fractal for the art pane; fall back to a support clip or fractal.
         fractal, sacred = pick_art_stack(f"{video.stem}-mb-{start:.1f}")
         support = plan.support if plan.support is not None and _support_is_still(plan.support) else None
@@ -2059,7 +2085,8 @@ def render_picture(
             )
         )
         last = "base"
-        if plan.mode == "cutaway":
+        spans = plan.cutaways or []
+        if plan.mode == "cutaway" and spans:
             fractal, sacred = pick_art_stack(f"{video.stem}-cutaway-{start:.1f}")
             support = plan.support if plan.support is not None and _support_is_still(plan.support) else None
             if support is None:
@@ -2084,11 +2111,9 @@ def render_picture(
                 support_filter = support_filter.replace("[support]", "[band]")
             inputs += support_args
             filters.append(support_filter)
-            spans = plan.cutaways or []
-            if spans:
-                enable = "+".join(f"between(t\\,{a:.3f}\\,{b:.3f})" for a, b in spans)
-                filters.append(f"[{last}][band]overlay=0:0:enable='{enable}'[cut]")
-                last = "cut"
+            enable = "+".join(f"between(t\\,{a:.3f}\\,{b:.3f})" for a, b in spans)
+            filters.append(f"[{last}][band]overlay=0:0:enable='{enable}'[cut]")
+            last = "cut"
         filters.append(f"[{last}]copy[vout]")
 
     if fractal or sacred:
@@ -2511,7 +2536,9 @@ def composite_top(
             "emphasis": emphasis,
             "clip": None,
         }
-    if video is not None and video.is_file():
+    if plan is not None and plan.mode == "face" and plan.support is not None and plan.support.is_file():
+        hook["clip"] = face_hook(plan.support, 0.0, min(12.0, max(0.4, end - start)), work)
+    elif video is not None and video.is_file():
         hook["clip"] = face_hook(video, start, end, work)
     hooked = work / "hooked.mp4"
     opened = hooks.burn(
@@ -2594,7 +2621,11 @@ def composite_top(
         "-filter_complex", ";".join(filters),
         "-map", "[vout]", "-map", "0:a?",
         *enc, "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "128k",
+        *(
+            ["-c:a", "aac", "-b:a", "160k", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11"]
+            if audio_stream_count(picture)
+            else ["-an"]
+        ),
         "-t", f"{duration:.3f}",
         "-movflags", "+faststart", str(dest),
     ]
