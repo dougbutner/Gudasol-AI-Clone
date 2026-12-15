@@ -7,6 +7,7 @@ The picture under that text is a silent slice of the same video.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import subprocess
@@ -187,8 +188,99 @@ def paint(words: list[str], style: str, shape: str, emphasis: int, work: Path) -
     return mov
 
 
-def phrase(subject: str, kind: str, rng: Random) -> tuple[list[str], int]:
-    """Short hook copy. Ask-lines are a question or a choice. Cloud uses his words."""
+def lines_for(payload: object, kind: str) -> list[str]:
+    """Two to four short lines. A long dump keeps the openers and drops filler."""
+    raw = payload
+    if isinstance(payload, dict):
+        raw = payload.get(kind) or []
+    if isinstance(raw, str):
+        raw = re.split(r"[\n|]+", raw)
+    if not isinstance(raw, list):
+        return []
+    tokens: list[str] = []
+    for item in raw:
+        tokens.extend(re.findall(r"[A-Za-z0-9']+", str(item)))
+    kept = [token for token in tokens if token.lower() not in _STOP or token.lower() in _OPEN]
+    if len(kept) >= 2:
+        tokens = kept
+    words: list[str] = []
+    for token in tokens:
+        up = token.upper()
+        if up not in words:
+            words.append(up)
+        if len(words) == 4:
+            break
+    if len(words) < 2:
+        return []
+    if kind == "ask" and not words[-1].endswith("?"):
+        words[-1] += "?"
+    return words
+
+
+def model_lines(subject: str, kind: str) -> list[str]:
+    """One Gemini call for the opening lines. Empty when it does not answer."""
+    path = Path(__file__).resolve().parents[1] / ".cursor" / "skills" / "clip-pick" / "SKILL.md"
+    raw = path.read_text(encoding="utf-8") if path.is_file() else ""
+    start = raw.find("## Opening lines")
+    if start < 0 or not (subject or "").strip():
+        return []
+    system = raw[start:]
+    cut = system.find("\n## ", 3)
+    if cut > 0:
+        system = system[:cut]
+    system += '\n\nJSON only. No markdown. For this call return {"lines":["..."]} and no picks.'
+    opening = [word.upper() for word in re.findall(r"[A-Za-z0-9']+", subject) if word.lower() not in _STOP][:3]
+    note = ""
+    got: list[str] = []
+    from agy import ask
+
+    for _ in range(2):
+        user = f"{note}Kind: {kind}\n\nSpoken words:\n{subject[:4000]}"
+        text = ""
+        for model in ("gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon", "gemini-4-argon"):
+            try:
+                text = ask(system, user, model, timeout=90)
+            except Exception:
+                text = ""
+            if text:
+                break
+        got = []
+        body = (text or "").strip()
+        if body.startswith("```"):
+            body = re.sub(r"^```(?:json)?\s*", "", body)
+            body = re.sub(r"\s*```$", "", body)
+        data = None
+        if body:
+            try:
+                data = json.loads(body)
+            except json.JSONDecodeError:
+                found = re.search(r"\{.*\}", body, re.S)
+                if found:
+                    try:
+                        data = json.loads(found.group(0))
+                    except json.JSONDecodeError:
+                        data = None
+        if isinstance(data, dict):
+            got = lines_for(data.get("lines", data), kind)
+        if not (len(opening) >= 3 and [word.rstrip("?") for word in got][:3] == opening):
+            break
+        note = "The last lines copied the first spoken words in order. Write a different hook. Leave the turn unfinished.\n"
+    return got
+
+
+def phrase(subject: str, kind: str, rng: Random, given: list[str] | None = None) -> tuple[list[str], int]:
+    """Short hook copy. Written lines win. Otherwise ask is a question and cloud uses his words."""
+    spoken = lines_for(given, kind) if given else []
+    if spoken:
+        spot = max(
+            range(len(spoken)),
+            key=lambda i: (
+                spoken[i].strip("?").split()[-1]
+                not in {"WHY", "WHAT", "HOW", "WHERE", "WHEN", "WHO", "IF", "THE", "A", "AN", "OR", "DOES", "DO"},
+                len(spoken[i].strip("?")),
+            ),
+        )
+        return spoken, spot
     text = subject or ""
     raw = re.findall(r"[A-Za-z0-9']+", text)
     kept: list[str] = []

@@ -340,6 +340,8 @@ def fit(
     body: str,
     youtube_id: str,
     disclaimer: str,
+    handle: str = "",
+    site: str = "",
 ) -> str:
     """Platform caption. YouTube keeps the source line. Aquarius Academy adds Subscribe there only."""
     text = "\n".join(
@@ -355,10 +357,23 @@ def fit(
         text = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
         if platform == "youtube":
             text = f"{text}\n\n{SUBSCRIBE}".strip()
+    credit: list[str] = []
+    shown = (handle or "").strip()
+    if shown and not shown.startswith("@"):
+        shown = "@" + shown
+    if shown and shown not in text:
+        credit.append(shown)
+    if (site or "").strip() and (site or "").strip() not in text:
+        credit.append(site.strip())
     if platform == "youtube" and youtube_id:
-        text = (
-            f"{text}\n\nSource: https://www.youtube.com/watch?v={youtube_id}\n\n{disclaimer}"
-        ).strip()
+        block = "\n".join(credit)
+        source = f"Source: https://www.youtube.com/watch?v={youtube_id}"
+        if block:
+            text = f"{text}\n\n{block}\n\n{source}\n\n{disclaimer}".strip()
+        else:
+            text = f"{text}\n\n{source}\n\n{disclaimer}".strip()
+    elif credit:
+        text = f"{text}\n\n" + "\n".join(credit)
     cap = {
         "youtube": 5000,
         "tiktok": 2200,

@@ -18,6 +18,8 @@
   python3 tools/ceo.py serve
   python3 tools/ceo.py learn --project Gudasol
   python3 tools/ceo.py learn --project Gudasol --url "https://youtu.be/..."
+  python3 tools/ceo.py rescore
+  python3 tools/ceo.py rescore --project "Aquarius Academy"
 
 Each niche folder has its own .env (YouTube channel). Shared keys may live in
 the repo-root .env. Memory lives in data/ceo.sqlite and tracks many projects
@@ -65,6 +67,7 @@ sys.path.insert(0, str(TOOLS))
 import effects as fxcat  # noqa: E402
 import hooks  # noqa: E402
 import make_shorts as shorts  # noqa: E402
+import clip_pick  # noqa: E402
 import post_copy  # noqa: E402
 import share_shorts as share  # noqa: E402
 import socialbee_webhook  # noqa: E402
@@ -280,6 +283,17 @@ def migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE sources ADD COLUMN shorts_max INTEGER NOT NULL DEFAULT 3")
     if "source_pos" not in source_cols:
         conn.execute("ALTER TABLE sources ADD COLUMN source_pos INTEGER")
+    if "uploader" not in source_cols:
+        conn.execute("ALTER TABLE sources ADD COLUMN uploader TEXT")
+    if "handle" not in source_cols:
+        conn.execute("ALTER TABLE sources ADD COLUMN handle TEXT")
+    if "site" not in source_cols:
+        conn.execute("ALTER TABLE sources ADD COLUMN site TEXT")
+    if "yt_comment" not in short_cols:
+        conn.execute("ALTER TABLE shorts ADD COLUMN yt_comment TEXT")
+    pick_cols = _table_cols(conn, "clip_picks")
+    if pick_cols and "lines" not in pick_cols:
+        conn.execute("ALTER TABLE clip_picks ADD COLUMN lines TEXT")
     pending = conn.execute(
         "SELECT id, niche FROM sources WHERE source_pos IS NULL ORDER BY found_at, id"
     ).fetchall()
@@ -601,6 +615,20 @@ def connect() -> sqlite3.Connection:
             term TEXT NOT NULL,
             misses INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (niche, term)
+        );
+        CREATE TABLE IF NOT EXISTS clip_picks (
+            id INTEGER PRIMARY KEY,
+            source_id INTEGER NOT NULL,
+            start_sec REAL NOT NULL,
+            end_sec REAL NOT NULL,
+            score REAL NOT NULL,
+            course TEXT,
+            density TEXT,
+            why TEXT,
+            lines TEXT,
+            status TEXT NOT NULL,
+            short_id INTEGER,
+            UNIQUE(source_id, start_sec, end_sec)
         );
         """
     )
@@ -1883,28 +1911,23 @@ def cut_one(
     payload = shorts.transcribe_hf(heard)
     words = payload.get("words") or []
     windows = shorts.windows_from_transcript(payload, float(src["duration_sec"] or shorts.probe_duration(heard)))
-    used = {
-        (round(float(r["start_sec"]), 2), round(float(r["end_sec"]), 2))
+    spans = [
+        (float(r["start_sec"]), float(r["end_sec"]))
         for r in conn.execute(
             "SELECT start_sec, end_sec FROM shorts WHERE source_id = ? AND layout = ?",
             (source_id, layout),
         )
-    }
-    chosen = None
+    ]
     if start_at is not None and end_at is not None:
         chosen = (float(start_at), float(end_at))
-    for a, b in windows if chosen is None else []:
-        if not (shorts.MIN_SHORT <= (b - a) <= shorts.MAX_SHORT):
-            continue
-        key = (round(a, 2), round(b, 2))
-        if key in used:
-            continue
-        chosen = (a, b)
-        break
+    else:
+        chosen, why = clip_pick.best(conn, niche, src, words, windows, spans)
+        if chosen is None and why == "rank failed":
+            return None, fxcat.CONTROL_SLUG, "rank failed"
     if not chosen:
         conn.execute("UPDATE sources SET status = 'cut' WHERE id = ?", (source_id,))
         conn.commit()
-        return None, fxcat.CONTROL_SLUG, "no unused window"
+        return None, fxcat.CONTROL_SLUG, "no gripped window"
     start, end = chosen
     kept = (start, end)
     cues = shorts.group_words(words, max_words=int(shorts.STYLE.get("words") or 3))
@@ -1986,7 +2009,24 @@ def cut_one(
             if hook_kind in hooks.KINDS:
                 kind = hook_kind
                 hook_reason = f"pass hook {kind}/{style}/{shape}"
-            words_hook, emphasis = hooks.phrase(subject, kind, rng)
+            given: list[str] = []
+            hit = conn.execute(
+                """
+                SELECT lines FROM clip_picks
+                WHERE source_id = ? AND start_sec < ? AND end_sec > ?
+                ORDER BY ABS((start_sec + end_sec) / 2 - ?)
+                LIMIT 1
+                """,
+                (source_id, kept[1], kept[0], (kept[0] + kept[1]) / 2),
+            ).fetchone()
+            if hit and hit["lines"]:
+                try:
+                    given = hooks.lines_for(json.loads(hit["lines"]), kind)
+                except json.JSONDecodeError:
+                    given = []
+            if not given:
+                given = hooks.model_lines(subject_for_window(words, start, end, 4000), kind)
+            words_hook, emphasis = hooks.phrase(subject, kind, rng, given)
             hook_key = f"{kind}/{style}/{shape}"
             dest = out_dir / f"{title_slug}-s{n:02d}-{layout}-{effect}-{kind}.mp4"
             if RENDER["on"]:
@@ -2032,6 +2072,7 @@ def cut_one(
             shorts.on_encode = None
         print(
             f"rendered {dest.name} {plan.summary()} effect={effect} hook={hook_key} "
+            f"lines={' / '.join(words_hook)} "
             f"strategy={strategy_slug or 'current'} ({hook_reason}) "
             f"cues={len(section_cues)} subject_chars={len(subject)}"
         )
@@ -2075,14 +2116,9 @@ def cut_one(
         )
     except sqlite3.IntegrityError:
         return None, effect, "duplicate window already cut"
-    used.add((round(kept[0], 2), round(kept[1], 2)))
-    more = False
-    for a, b in windows:
-        if not (shorts.MIN_SHORT <= (b - a) <= shorts.MAX_SHORT):
-            continue
-        if (round(a, 2), round(b, 2)) not in used:
-            more = True
-            break
+    short_id = int(cur.lastrowid)
+    clip_pick.mark_cut(conn, source_id, kept[0], kept[1], short_id)
+    more = clip_pick.pending(conn, source_id, spans + [(kept[0], kept[1])])
     cap = int(src["shorts_max"] or 3)
     made = source_made(conn, source_id)
     if made >= cap:
@@ -2096,7 +2132,6 @@ def cut_one(
         (next_status, source_id),
     )
     conn.commit()
-    short_id = int(cur.lastrowid)
     others = conn.execute(
         """
         SELECT s.id FROM shorts s
@@ -2321,7 +2356,7 @@ def caption_for(conn: sqlite3.Connection, short_id: int, platform: str = "youtub
     ensure_copy(conn, short_id)
     row = conn.execute(
         """
-        SELECT s.*, src.title, src.youtube_id, src.niche
+        SELECT s.*, src.title, src.youtube_id, src.niche, src.handle AS source_handle, src.site AS source_site
         FROM shorts s JOIN sources src ON src.id = s.source_id
         WHERE s.id = ?
         """,
@@ -2347,6 +2382,8 @@ def caption_for(conn: sqlite3.Connection, short_id: int, platform: str = "youtub
         (row["post_description"] or "").strip(),
         row["youtube_id"] or "",
         disclaimer,
+        row["source_handle"] or "",
+        row["source_site"] or "",
     )
     tags: list[str] = []
     raw_tags = row["post_tags"] if "post_tags" in row.keys() else None
@@ -3448,6 +3485,19 @@ def place_short(
         clear_post_error(conn, short_id, name)
         print(f"posted short {short_id} -> {name} {url or pid or 'ok'}")
         done.append(name)
+        if name == "youtube" and pid and not (row["yt_comment"] or ""):
+            try:
+                note = clip_pick.comment_for(conn, short_id)
+                if note:
+                    share.publish_youtube_comment(client, cfg, pid, note)
+                    conn.execute(
+                        "UPDATE shorts SET yt_comment = ? WHERE id = ?",
+                        (note, short_id),
+                    )
+                    conn.commit()
+                    print(f"commented on youtube {pid}")
+            except Exception as exc:
+                print(f"youtube comment failed for short {short_id}: {exc}")
     if os.environ.get("SOCIALBEE_WEBHOOK_URL", "").strip():
         if conn.execute(
             "SELECT id FROM posts WHERE short_id = ? AND platform = ?",
@@ -4399,6 +4449,94 @@ class DeskHandler(BaseHTTPRequestHandler):
             return
 
 
+def cmd_rescore(args: argparse.Namespace) -> int:
+    """Rerank sources that still have unposted shorts. Drop a short with no grip and cut a replacement."""
+    conn = connect()
+    if args.project:
+        niches = [resolve_niche(args.project)]
+        if not niches[0]:
+            print(f"unknown project {args.project}", file=sys.stderr)
+            return 1
+    else:
+        niches = niche_dirs()
+    failed = False
+    for niche in niches:
+        if niche is None:
+            continue
+        load_project_env(niche)
+        sources = conn.execute(
+            """
+            SELECT DISTINCT src.id, src.youtube_id, src.duration_sec
+            FROM sources src
+            JOIN shorts s ON s.source_id = src.id
+            WHERE src.niche = ?
+              AND s.status IN ('rendered', 'awaiting_approval')
+              AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.short_id = s.id)
+            ORDER BY src.id
+            """,
+            (niche.name,),
+        ).fetchall()
+        removed = 0
+        for src in sources:
+            blob = niche / "sources" / f"{src['youtube_id']}.transcript.json"
+            if not blob.is_file():
+                print(f"{niche.name}: no transcript for {src['youtube_id']}")
+                continue
+            try:
+                payload = json.loads(blob.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                print(f"{niche.name}: bad transcript {src['youtube_id']}")
+                continue
+            duration = float(src["duration_sec"] or 0)
+            if duration <= 0:
+                media = source_path(niche, src["youtube_id"])
+                if not media.is_file():
+                    media = media.with_suffix(".m4a")
+                duration = shorts.probe_duration(media) if media.is_file() else 0.0
+            windows = shorts.windows_from_transcript(payload, duration or 0.0)
+            full = conn.execute("SELECT * FROM sources WHERE id = ?", (int(src["id"]),)).fetchone()
+            spans = [
+                (float(row["start_sec"]), float(row["end_sec"]))
+                for row in conn.execute(
+                    "SELECT start_sec, end_sec FROM shorts WHERE source_id = ?",
+                    (int(src["id"]),),
+                )
+            ]
+            _chosen, why = clip_pick.best(
+                conn, niche, full, payload.get("words") or [], windows, spans, refresh=True,
+            )
+            print(f"{niche.name}: ranked {src['youtube_id']} ({why})")
+            if why == "rank failed":
+                failed = True
+                continue
+            gone = clip_pick.drop_weak(conn, int(src["id"]))
+            removed += len(gone)
+            for short_id in gone:
+                print(f"removed short {short_id}: no course or density grip")
+            spans = [
+                (float(row["start_sec"]), float(row["end_sec"]))
+                for row in conn.execute(
+                    "SELECT start_sec, end_sec FROM shorts WHERE source_id = ?",
+                    (int(src["id"]),),
+                )
+            ]
+            if clip_pick.pending(conn, int(src["id"]), spans):
+                conn.execute("UPDATE sources SET status = 'new' WHERE id = ?", (int(src["id"]),))
+            elif gone:
+                conn.execute(
+                    "UPDATE sources SET status = 'cut' WHERE id = ? AND status != 'source_removed'",
+                    (int(src["id"]),),
+                )
+            conn.commit()
+        for _ in range(removed):
+            short_id, note = fill_one(conn, niche)
+            print(note)
+            if not short_id:
+                failed = True
+                break
+    return 1 if failed else 0
+
+
 def cmd_learn(args: argparse.Namespace) -> int:
     conn = connect()
     niche = resolve_niche(args.project)
@@ -4461,6 +4599,11 @@ def main() -> int:
     skool_gen = sub.add_parser("skool-generate", help="Draft empty Skool lesson speeches without posting")
     skool_gen.add_argument("--piece-id", type=int, default=0, help="One piece id; omit for every empty row")
     sub.add_parser("serve", help="Local JSON API for the CEO desk (127.0.0.1:8765)")
+    rescore = sub.add_parser(
+        "rescore",
+        help="Rerank unposted shorts, drop any with no course or density grip, and cut a replacement",
+    )
+    rescore.add_argument("--project", default="", help="Niche folder; omit for every niche")
     learn = sub.add_parser("learn", help="Find outlier Shorts, or measure one YouTube URL into a draft")
     learn.add_argument("--project", required=True)
     learn.add_argument("--url", default="", help="Measure this video into a draft strategy")
@@ -4489,6 +4632,8 @@ def main() -> int:
         return cmd_queue_remove(args)
     if args.cmd == "serve":
         return cmd_serve(args)
+    if args.cmd == "rescore":
+        return cmd_rescore(args)
     if args.cmd == "learn":
         return cmd_learn(args)
     return cmd_approve(args)

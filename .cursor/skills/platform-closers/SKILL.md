@@ -31,7 +31,7 @@ The shared body is speech to the viewer. Before posting, drop a line that talks 
 
 | Platform | Text |
 |---|---|
-| YouTube | Shared description, then `Subscribe ⚕️` plus `https://www.youtube.com/channel/UCF51epB30pzzDuuC_VpgQ7Q?sub_confirmation=1`, then the source link and the niche disclaimer. Title gets `YOUTUBE_TITLE_PREFIX`. Cap 5000. |
+| YouTube | Shared description, then `Subscribe ⚕️` plus `https://www.youtube.com/channel/UCF51epB30pzzDuuC_VpgQ7Q?sub_confirmation=1`, then `@channel` when we have it, the official site only when it is listed on that channel’s YouTube about page, then `Source:` plus the watch URL, then the niche disclaimer. Title gets `YOUTUBE_TITLE_PREFIX`. Cap 5000. |
 | TikTok | Title, then the shared description, in the caption field. No subscribe line. Cap 2200 including the title. |
 | Instagram | Title, then the shared description. No subscribe line. Cap 2200 including the title. |
 | Facebook | Title and the shared description. No subscribe line. |
@@ -46,4 +46,4 @@ The shared body is speech to the viewer. Before posting, drop a line that talks 
 
 When a caption is longer than the cap, cut the opening and the density lines. Keep the call to action and `Skool of Consciousness 🗄 https://aquarius.academy`.
 
-Gudasol and any other niche keep a plain description. YouTube still appends the source link and the disclaimer. They do not get the academy close or the subscribe line.
+Gudasol and any other niche keep a plain description. YouTube still appends the source link and the disclaimer. They do not get the academy close or the subscribe line. Every niche that has a description gets `@channel` and, when the about page lists one, the official site.

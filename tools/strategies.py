@@ -1353,7 +1353,7 @@ def sync_sheet(conn: sqlite3.Connection, niche: str) -> dict[str, Any]:
             str((sheet.get("properties") or {}).get("title") or "")
             for sheet in meta.get("sheets") or []
         }
-        missing = [name for name in ("Strategies", "Study", "Render_Queue") if name not in titles]
+        missing = [name for name in ("Strategies", "Study", "Render_Queue", "Clip_Picks") if name not in titles]
         if missing:
             _sheet_request(
                 token, "POST",

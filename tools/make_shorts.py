@@ -2527,7 +2527,7 @@ def composite_top(
         text = " ".join(str(c.get("text") or "") for c in cues[:12])
         rng = random.Random(text or f"{start:.2f}")
         kind = rng.choice(("cloud", "ask"))
-        words, emphasis = hooks.phrase(text, kind, rng)
+        words, emphasis = hooks.phrase(text, kind, rng, hooks.model_lines(text, kind))
         hook = {
             "kind": kind,
             "style": rng.choice(hooks.STYLES),

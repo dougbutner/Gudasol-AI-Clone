@@ -30,6 +30,8 @@ python3 tools/ceo.py skool-place
 python3 tools/ceo.py serve
 python3 tools/ceo.py learn --project Gudasol
 python3 tools/ceo.py learn --project Gudasol --url "https://youtu.be/..."
+python3 tools/ceo.py rescore
+python3 tools/ceo.py rescore --project "Aquarius Academy"
 ```
 
 Skool lesson speeches are separate from shorts. The desk `#skool` page lists published janitor courses, generates reviewable drafts (`tools/skool_promo.py` + `.cursor/skills/skool-articles/SKILL.md`), and posts one ready piece per Chicago day through `skool-place` after the shorts `place` in `tools/ceo-place.sh`. The desk `#promo` page is separate from that poster: it finds recent posts on Reddit, Medium, Hive, and YouTube and drafts comments you copy (`tools/promo.py` + `.cursor/skills/promo-comments/SKILL.md`). It does not post.
@@ -37,6 +39,10 @@ Skool lesson speeches are separate from shorts. The desk `#skool` page lists pub
 `run` / `fill` scout and cut into a ready buffer (`ready_min`, default 50). They do not upload. `fill --all` cuts until the buffer is full. The desk can render one, render a chosen count, or render one source out of order. `approve` only marks a short `rendered`. `place` is the poster. It runs from crontab every 15 minutes, from LaunchAgent `earth.gudasol.ceo-place` every 15 minutes, and at boot, via `tools/ceo-place.sh`, whenever this Mac is on. If an open short is missing a destination that can publish, every place check retries the oldest one. It posts the next `rendered` or `awaiting_approval` short (top of `queue_pos`) when Chicago time is at least `gap_hours` after the last short’s first post and fewer than `posts_per_day` shorts have started today. The post lock is released before the fill. `place` then cuts until `ready_min`. A render does not block the next post. `post <id>` uploads that short immediately, ignoring the clock. `post <id> --platform <name>` retries one destination. On the desk, Past opens a posted short into the same card, and an orange platform chip retries only that platform. One short counts as one post no matter how many apps it reaches. A row is written to `posts` only after that app accepts it. Last publish errors live in `post_errors` (no tokens). The destination list for a niche lives in `destinations` (seeded for every niche, including Gudasol). Snapchat and Threads stay on the list until a publisher exists. Reddit posts into the subreddit named in that niche's connections.json. YouTube uses the YouTube connection in `<niche>/connections.json` through Nango. Each niche’s `.env` `NANGO_API_KEY` wins over the repo-root key. `<niche>/connections.json` wins over `nango/connections.json`. The desk is `ceo-desk/` (Vite). `npm run dev` there also starts `python3 tools/ceo.py serve` on `127.0.0.1:8765` when that port is free. A playlist URL (`list=`) expands to every video and is stored in source order (`source_pos`); the file downloads when that video is rendered. A queued source is cut until it reaches `shorts_max` (default 3, from `queue-add --max` or a number after that URL on the desk), then the next source in `source_pos`. The 🎬 row is the one Render one will cut. Each new short is pinned to `queue_pos` 0 so it is the next one posted. `place` posts in `queue_pos` order. A short that is still missing a destination is retried on every place check, oldest first, and does not hold the next rendered short past the gap. The same check may post that retry and a new short. `GET /api/render` is the live render percent while a fill is running.
 
 Titles and descriptions are written before a short is posted (`shorts.post_title`, `post_description`, `post_tags`). The writer is `tools/post_copy.py`: Gemini `gemini-4-hydrogen` through the local `agy` CLI, using the short-titles skill and, for Aquarius Academy, the Douglas voice skill. Most tags are that niche's own set in `data/tag-bank.txt`; the model adds a few from the spoken words. YouTube is not uploaded when this file's hash, or this exact title, is already on the channel. A title that matches another queued or already posted title in that niche, ignoring case, is rejected and written again. The desk save does the same check. Follow `.cursor/skills/short-titles/SKILL.md` when a title is written by hand. Aquarius Academy descriptions name only the densities the clip talks about, then a call to action and the academy link. Each platform gets its own ending from `.cursor/skills/platform-closers/SKILL.md`. YouTube is the only place that adds `Subscribe ⚕️` and the channel subscribe link.
+
+Before a short is cut, one Gemini call per source ranks the unused windows (`tools/clip_pick.py`, prompt in `.cursor/skills/clip-pick/SKILL.md`). The call is cached in `clip_picks` and mirrored to the sheet tab `Clip_Picks`. A window is cut only when that rank names a published course code or a 7-11-12 density. On the sheet, `pick` forces a window and `skip` blocks one. What “worked” means is fixed in that skill: top results from this channel, Dr. Joe Dispenza, and Mantak Chia. `rescore` reranks every source that still has an unposted short, removes a short that matches no gripped window, and cuts a replacement. It does not change the picture pipeline.
+
+YouTube descriptions keep `Source:` plus the watch URL. They also list `@channel`, and the official site when that site is listed on the source channel’s YouTube about page. After a YouTube upload, a comment posts the matching Skool course first, then one link for the person (their site, or their YouTube channel when no site is listed). Aquarius Academy and Gudasol both use the Skool course link.
 
 Do not invent a second pipeline. Call `tools/ceo.py`.
 
@@ -115,11 +121,19 @@ glyphs: a narrow warm light on the ink only, plus a slight scale. It does not
 fade the words and it does not cover the picture. Then the words hold and fade.
 Two kinds:
 
-- `cloud` — his content words, one line each, the main word a little larger.
+- `cloud` — the claim, one line each, the main word a little larger.
   About two seconds, then a short fade.
-- `ask` — a short question or a choice (`WHAT IS`, `IMAGINE`, `FEEL`,
-  `CHOOSE … OR`, `TEACH … BACK`, `WHERE DOES … LIVE`). If he already opens
-  with a question, those words are used. About two seconds, then a short fade.
+- `ask` — a short question or a choice this window settles. About two
+  seconds, then a short fade.
+
+The lines are written for that window. The clip-pick call returns both
+kinds (`lines.cloud` and `lines.ask` in `.cursor/skills/clip-pick/SKILL.md`,
+under Opening lines). Render uses the kind it picked. When that call did
+not return lines, one Gemini call writes them from the spoken window with
+that same prompt: name the subject, leave one piece unfinished, one
+technique (a claim, a practice, an open fact, a number the words actually
+say, an unfinished feeling, or a contrast). When that call does not answer,
+the letters fall back to his content words.
 
 Under the text, the first two seconds are a full-frame slice of the video
 this short is cut from. No stock clip and no other file. The slice prefers a

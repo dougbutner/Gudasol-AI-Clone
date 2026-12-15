@@ -527,6 +527,24 @@ def publish_youtube(
         return {"raw": raw}
 
 
+def publish_youtube_comment(client: Nango, cfg: dict[str, Any], video_id: str, text: str) -> Any:
+    """Top comment: the Skool course, then one link for the person who was clipped."""
+    _, _, data = client.proxy(
+        "POST",
+        cfg["integration_id"],
+        cfg["connection_id"],
+        "/youtube/v3/commentThreads",
+        params={"part": "snippet"},
+        json_body={
+            "snippet": {
+                "videoId": video_id,
+                "topLevelComment": {"snippet": {"textOriginal": text}},
+            }
+        },
+    )
+    return data
+
+
 def tiktok_init_body(video: Path, title: str, privacy: str, inbox: bool) -> dict[str, Any]:
     size = video.stat().st_size
     chunk = size if size <= 64 * 1024 * 1024 else 10_000_000
