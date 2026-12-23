@@ -527,6 +527,21 @@ def publish_youtube(
         return {"raw": raw}
 
 
+def publish_youtube_thumbnail(client: Nango, cfg: dict[str, Any], video_id: str, image: Path) -> Any:
+    """Set the custom thumbnail. Shorts want a 9:16 jpg."""
+    payload = image.read_bytes()
+    _, _, data = client.proxy(
+        "POST",
+        cfg["integration_id"],
+        cfg["connection_id"],
+        "/upload/youtube/v3/thumbnails/set",
+        params={"videoId": video_id},
+        data=payload,
+        headers={"Content-Type": "image/jpeg", "Content-Length": str(len(payload))},
+    )
+    return data
+
+
 def publish_youtube_comment(client: Nango, cfg: dict[str, Any], video_id: str, text: str) -> Any:
     """Top comment: the Skool course, then one link for the person who was clipped."""
     _, _, data = client.proxy(

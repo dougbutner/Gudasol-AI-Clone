@@ -67,6 +67,7 @@ sys.path.insert(0, str(TOOLS))
 import effects as fxcat  # noqa: E402
 import hooks  # noqa: E402
 import make_shorts as shorts  # noqa: E402
+import thumbnails  # noqa: E402
 import clip_pick  # noqa: E402
 import post_copy  # noqa: E402
 import share_shorts as share  # noqa: E402
@@ -79,7 +80,7 @@ DATA = ROOT / "data"
 DB_PATH = DATA / "ceo.sqlite"
 STATUS_PATH = DATA / "ceo-status.md"
 RENDER = {"on": False, "label": "", "pct": 0, "title": "", "lo": 0.0, "hi": 1.0, "gate": threading.Lock()}
-LAYOUTS = ("full", "main-bottom", "cutaway")
+LAYOUTS = ("full", "art-top", "art-bottom", "art-frame")
 DESTINATIONS = (
     "youtube",
     "tiktok",
@@ -2045,6 +2046,20 @@ def cut_one(
                     "emphasis": emphasis,
                 },
             )
+            packed_lines = {}
+            if hit and hit["lines"]:
+                try:
+                    packed_lines = json.loads(hit["lines"])
+                except json.JSONDecodeError:
+                    packed_lines = {}
+            try:
+                thumbnails.make(
+                    video, start, end, dest.with_suffix(".jpg"),
+                    thumbnails.words_from(packed_lines if isinstance(packed_lines, dict) else {}, words_hook),
+                    work,
+                )
+            except Exception as exc:
+                print(f"thumbnail skipped: {exc}", file=sys.stderr)
             if plan.mode == "face" and plan.support is not None and plan.support.is_file():
                 plan.support.unlink()
             try:
@@ -3357,6 +3372,7 @@ def place_short(
     if not path.is_file():
         print(f"missing file for short {short_id}: {path}")
         return []
+    thumb_jpg = path.with_suffix(".jpg")
     path = share.smaller_mp4(path)
     if not shorts.clip_has_face(path) and not shorts.clip_has_face(path, 20):
         print(f"skip short {short_id}: no face in the picture")
@@ -3485,6 +3501,12 @@ def place_short(
         clear_post_error(conn, short_id, name)
         print(f"posted short {short_id} -> {name} {url or pid or 'ok'}")
         done.append(name)
+        if name == "youtube" and pid and thumb_jpg.is_file():
+            try:
+                share.publish_youtube_thumbnail(client, cfg, pid, thumb_jpg)
+                print(f"thumbnail set on youtube {pid}")
+            except Exception as exc:
+                print(f"youtube thumbnail failed for short {short_id}: {exc}")
         if name == "youtube" and pid and not (row["yt_comment"] or ""):
             try:
                 note = clip_pick.comment_for(conn, short_id)

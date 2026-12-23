@@ -274,7 +274,7 @@ def render_caption_frame(
     dest: Path,
     band: tuple[int, int] | None = None,
 ) -> None:
-    """Place caption bar. band=(y0,y1) centers it in that vertical strip (main-bottom art)."""
+    """Place caption bar. band=(y0,y1) centers it in that vertical strip (stacked art)."""
     frame = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     bar = render_caption_png(text, dest.with_suffix(".bar.png"))
     x = (W - bar.width) // 2
@@ -564,10 +564,17 @@ def subject_crop_x(frame_path: Path, src_w: int, src_h: int) -> int:
     return max(0, min(int(src_w - crop_w), x))
 
 
-# Face + art mashup: video takes 62% of the short height.
-MAIN_BOTTOM_SPEAKER = int(round(H * 0.62)) // 2 * 2  # 1190
-MAIN_BOTTOM_TOP = H - MAIN_BOTTOM_SPEAKER  # 730
-CUTAWAY_BAND = 640
+# Dual layouts keep the source at full width. Height is the source's own
+# vertical size at that width, never a taller zoom that crops the picture.
+STACK_WHERE = {
+    "main-bottom": "top",
+    "art-top": "top",
+    "cutaway": "bottom",
+    "art-bottom": "bottom",
+    "art-frame": "both",
+    "letterbox": "both",
+}
+STACK_MIN_ART = 160
 # Sacred cover starts larger than the display on both axes, then keeps growing.
 SACRED_MIN_OVER = 1.08
 SACRED_EXPAND = 1.20
@@ -632,6 +639,46 @@ def video_encoder() -> list[str]:
 def prepare_support_still(src: Path, dest: Path, band_h: int) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     _cover_rgb(src, W, band_h).save(dest, quality=92)
+
+
+def fit_vid_h(src_w: int, src_h: int) -> int:
+    """Source height after scaling to the short's width. Even, never above the frame."""
+    tall = int(round(W * src_h / max(1, src_w)))
+    if tall % 2:
+        tall -= 1
+    return max(2, min(H, tall))
+
+
+def stack_where(mode: str) -> str:
+    return STACK_WHERE.get(mode) or ""
+
+
+def stack_ready(src_w: int, src_h: int) -> bool:
+    return H - fit_vid_h(src_w, src_h) >= STACK_MIN_ART
+
+
+def stack_panes(src_w: int, src_h: int, where: str) -> dict:
+    """Art and video bands for a fit-width stack. Captions sit in the art."""
+    vid_h = fit_vid_h(src_w, src_h)
+    rest = H - vid_h
+    if where == "top":
+        return {
+            "vid_h": vid_h, "art_h": rest, "vid_y": rest, "top_h": rest, "bot_h": 0,
+            "cap_y0": 0, "cap_y1": rest,
+        }
+    if where == "bottom":
+        return {
+            "vid_h": vid_h, "art_h": rest, "vid_y": 0, "top_h": 0, "bot_h": rest,
+            "cap_y0": vid_h, "cap_y1": H,
+        }
+    top = rest // 2
+    if top % 2:
+        top -= 1
+    bot = rest - top
+    return {
+        "vid_h": vid_h, "art_h": rest, "vid_y": top, "top_h": top, "bot_h": bot,
+        "cap_y0": top + vid_h, "cap_y1": H,
+    }
 
 
 def cutaway_spans(words: list[dict], start: float, end: float, max_spans: int = 2) -> list[tuple[float, float]]:
@@ -1999,48 +2046,57 @@ def render_picture(
         filters = [
             f"[1:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1[vout]",
         ]
-    elif plan.mode == "main-bottom":
-        # Prefer sacred-on-fractal for the art pane; fall back to a support clip or fractal.
-        fractal, sacred = pick_art_stack(f"{video.stem}-mb-{start:.1f}")
+    elif stack_where(plan.mode) and stack_ready(src_w, src_h):
+        where = stack_where(plan.mode)
+        panes = stack_panes(src_w, src_h, where)
+        plan.stats.update(panes)
+        fractal, sacred = pick_art_stack(f"{video.stem}-{plan.mode}-{start:.1f}")
+        if plan.art:
+            if is_sacred(plan.art):
+                sacred = plan.art
+                fractal = fractal or _pick_from(list_fractal_art(), f"{video.stem}-under")
+            else:
+                fractal = plan.art
         support = plan.support if plan.support is not None and _support_is_still(plan.support) else None
         if support is None:
             support = sacred or fractal or plan.art or pick_logo()
         if support is None:
-            raise FileNotFoundError("main-bottom needs a support still")
-        if _support_is_still(support) and sacred and fractal:
+            raise FileNotFoundError(f"{plan.mode} needs a support still")
+        if is_sacred(support) and fractal is None:
+            fractal = _pick_from(list_fractal_art(), f"{video.stem}-under")
+            sacred = support
+        elif not is_sacred(support) and fractal is None:
+            fractal, sacred = support, None
+        vid_h = int(panes["vid_h"])
+        filters = [f"[0:v]scale={W}:{vid_h}:flags=lanczos,setsar=1[speaker]"]
+        if where == "both":
             backdrop = build_art_backdrop(
-                duration, work / "mb-art", f"{video.stem}-mb-{start:.1f}",
-                width=W, height=MAIN_BOTTOM_TOP, fractal=fractal, sacred=sacred,
+                duration, work / "stack-art", f"{video.stem}-{plan.mode}-{start:.1f}",
+                width=W, height=H, fractal=fractal, sacred=sacred,
                 cues=cues, cue_origin=start,
             )
-            support_args, support_filter = (
-                ["-i", str(backdrop)],
-                f"[1:v]scale={W}:{MAIN_BOTTOM_TOP}:flags=lanczos,setsar=1[support]",
-            )
+            inputs += ["-i", str(backdrop)]
+            top_h = int(panes["top_h"])
+            bot_h = int(panes["bot_h"])
+            filters += [
+                f"[1:v]scale={W}:{H}:flags=lanczos,setsar=1,split[art0][art1]",
+                f"[art0]crop={W}:{top_h}:0:0[top]",
+                f"[art1]crop={W}:{bot_h}:0:{H - bot_h}[bot]",
+                "[top][speaker][bot]vstack=inputs=3[vout]",
+            ]
         else:
-            support_args, support_filter = _support_inputs(
-                support, duration, MAIN_BOTTOM_TOP, work, seed=f"{video.stem}-mb",
+            art_h = int(panes["art_h"])
+            backdrop = build_art_backdrop(
+                duration, work / "stack-art", f"{video.stem}-{plan.mode}-{start:.1f}",
+                width=W, height=art_h, fractal=fractal, sacred=sacred,
                 cues=cues, cue_origin=start,
             )
-        inputs += support_args
-        filters.append(support_filter)
-        full_plan = FramingPlan(
-            "track",
-            plan.reason,
-            crop_keys=plan.crop_keys,
-            stats=plan.stats,
-        )
-        if not full_plan.crop_keys:
-            tracked = plan_framing(video, start, end, src_w, src_h, work / "mb-faces", seed=f"{video.stem}-mb")
-            if tracked.crop_keys:
-                full_plan.crop_keys = tracked.crop_keys
-        # Speaker pane is 62% of the short so the face reads as the main half.
-        filters.append(
-            _face_crop_filter(
-                video, start, duration, src_w, src_h, full_plan, work, MAIN_BOTTOM_SPEAKER
-            )
-        )
-        filters.append("[support][speaker]vstack=inputs=2[vout]")
+            inputs += ["-i", str(backdrop)]
+            filters.append(f"[1:v]scale={W}:{art_h}:flags=lanczos,setsar=1[art]")
+            if where == "top":
+                filters.append("[art][speaker]vstack=inputs=2[vout]")
+            else:
+                filters.append("[speaker][art]vstack=inputs=2[vout]")
     elif plan.mode == "letterbox":
         fractal, sacred = pick_art_stack(f"{video.stem}-letterbox-{start:.1f}")
         if plan.art:
@@ -2056,9 +2112,7 @@ def render_picture(
             width=W, height=H, fractal=fractal, sacred=sacred,
             cues=cues, cue_origin=start,
         )
-        vid_h = int(round(W * src_h / src_w))
-        if vid_h % 2:
-            vid_h -= 1
+        vid_h = fit_vid_h(src_w, src_h)
         inputs += ["-i", str(backdrop)]
         filters = [
             f"[0:v]scale={W}:{vid_h}:flags=lanczos,setsar=1[vid]",
@@ -2066,55 +2120,13 @@ def render_picture(
             "[bg][vid]overlay=(W-w)/2:(H-h)/2[vout]",
         ]
     else:
-        # full / track / jump / cutaway base
-        use_plan = plan
-        if plan.mode == "cutaway" and not plan.crop_keys:
-            tracked = plan_framing(video, start, end, src_w, src_h, work / "cut-faces", seed=f"{video.stem}-cut")
-            use_plan = FramingPlan(
-                tracked.mode if tracked.mode in {"track", "jump"} else "track",
-                tracked.reason,
-                crop_keys=tracked.crop_keys,
-                support=plan.support,
-                cutaways=plan.cutaways,
-                art=plan.art,
-                stats=tracked.stats,
-            )
+        # full / track / jump, or a dual layout whose source already fills the frame
         filters.append(
-            _face_crop_filter(video, start, duration, src_w, src_h, use_plan, work, H).replace(
+            _face_crop_filter(video, start, duration, src_w, src_h, plan, work, H).replace(
                 "[speaker]", "[base]"
             )
         )
-        last = "base"
-        spans = plan.cutaways or []
-        if plan.mode == "cutaway" and spans:
-            fractal, sacred = pick_art_stack(f"{video.stem}-cutaway-{start:.1f}")
-            support = plan.support if plan.support is not None and _support_is_still(plan.support) else None
-            if support is None:
-                support = sacred or fractal or plan.art or pick_logo()
-            if support is None:
-                raise FileNotFoundError("cutaway needs a support still")
-            if _support_is_still(support) and sacred and fractal:
-                backdrop = build_art_backdrop(
-                    duration, work / "cut-art", f"{video.stem}-cut-{start:.1f}",
-                    width=W, height=CUTAWAY_BAND, fractal=fractal, sacred=sacred,
-                    cues=cues, cue_origin=start,
-                )
-                support_args, support_filter = (
-                    ["-i", str(backdrop)],
-                    f"[1:v]scale={W}:{CUTAWAY_BAND}:flags=lanczos,setsar=1[band]",
-                )
-            else:
-                support_args, support_filter = _support_inputs(
-                    support, duration, CUTAWAY_BAND, work, seed=f"{video.stem}-cut",
-                    cues=cues, cue_origin=start,
-                )
-                support_filter = support_filter.replace("[support]", "[band]")
-            inputs += support_args
-            filters.append(support_filter)
-            enable = "+".join(f"between(t\\,{a:.3f}\\,{b:.3f})" for a, b in spans)
-            filters.append(f"[{last}][band]overlay=0:0:enable='{enable}'[cut]")
-            last = "cut"
-        filters.append(f"[{last}]copy[vout]")
+        filters.append("[base]copy[vout]")
 
     if fractal or sacred:
         plan.stats["fractal"] = str(fractal) if fractal else ""
@@ -2517,7 +2529,7 @@ def composite_top(
 
     The opening is a full-frame slice of this same video when the source is
     passed. Hook text sits on that slice. The short's audio plays through it.
-    On main-bottom (62% video), captions sit centered in the secondary art band.
+    On a stacked layout, captions sit centered in the art band.
     The hook is already inside the middle 38% and stays under the logo.
     Aquarius Academy shorts then fade the picture out over the last 1.5 seconds
     onto a centered art card. Audio runs through the end.
@@ -2563,7 +2575,11 @@ def composite_top(
     card = None
     if logo_file and "AA-Logo" in logo_file.name and duration > 1.5:
         card = make_end_card(work, duration, start, logo_file, plan, layout)
-    band = (0, MAIN_BOTTOM_TOP) if layout == "main-bottom" else None
+    band = None
+    if plan is not None and plan.stats.get("cap_y1"):
+        band = (int(plan.stats["cap_y0"]), int(plan.stats["cap_y1"]))
+    elif layout in STACK_WHERE:
+        band = (0, int(plan.stats["art_h"])) if plan is not None and plan.stats.get("art_h") else None
     if opened:
         cues = [
             {**c, "start": max(float(c["start"]), start + opened)}
@@ -2635,7 +2651,7 @@ def composite_top(
 def render_short(video: Path, start: float, end: float, cues: list[dict], plan: FramingPlan, work: Path, dest: Path) -> None:
     picture = work / "picture.mp4"
     render_picture(video, start, end, plan, work, picture, cues=cues)
-    layout = "main-bottom" if plan.mode == "main-bottom" else None
+    layout = plan.mode if plan.mode in STACK_WHERE else None
     composite_top(picture, cues, start, end, work, dest, layout=layout, plan=plan, video=video)
 
 
@@ -2650,26 +2666,18 @@ def plan_layout(
 ) -> FramingPlan:
     """Build the framing plan for a layout without rendering."""
     src_w, src_h = probe_wh(video)
-    if layout == "main-bottom":
-        tracked = plan_framing(video, start, end, src_w, src_h, work / "faces", seed=f"{video.stem}-mb")
-        return FramingPlan(
-            "main-bottom",
-            tracked.reason,
-            crop_keys=tracked.crop_keys if tracked.mode in {"track", "jump"} else [],
-            support=support or pick_art(f"{video.stem}-mb"),
-            stats=tracked.stats,
-        )
-    if layout == "cutaway":
-        tracked = plan_framing(video, start, end, src_w, src_h, work / "faces", seed=f"{video.stem}-cut")
-        spans = cutaway_spans(words or [], start, end) if words else []
-        return FramingPlan(
-            "cutaway",
-            tracked.reason,
-            crop_keys=tracked.crop_keys if tracked.mode in {"track", "jump"} else [],
-            support=support or pick_art(f"{video.stem}-cut"),
-            cutaways=spans,
-            stats=tracked.stats,
-        )
+    if layout in STACK_WHERE and layout != "letterbox":
+        if stack_ready(src_w, src_h):
+            panes = stack_panes(src_w, src_h, stack_where(layout))
+            return FramingPlan(
+                layout,
+                "fit-width",
+                support=support or pick_art(f"{video.stem}-{layout}"),
+                stats=panes,
+            )
+        tracked = plan_framing(video, start, end, src_w, src_h, work / "faces", seed=f"{video.stem}-{layout}")
+        tracked.reason = f"{layout}-fills-frame-{tracked.reason}"
+        return tracked
     if STYLE.get("frame") == "letterbox":
         return FramingPlan("letterbox", "style", art=pick_art(f"{video.stem}-full"))
     if STYLE.get("frame") == "center-crop":
@@ -2689,7 +2697,7 @@ def render_layout_short(
     support: Path | None = None,
     words: list[dict] | None = None,
 ) -> FramingPlan:
-    """Render one short with layout full | main-bottom | cutaway. Main audio only."""
+    """Render one short with layout full | art-top | art-bottom | art-frame. Main audio only."""
     plan = plan_layout(video, start, end, layout, work, support=support, words=words)
     render_short(video, start, end, cues, plan, work, dest)
     return plan

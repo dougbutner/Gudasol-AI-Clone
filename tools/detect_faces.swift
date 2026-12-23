@@ -8,7 +8,7 @@ func detect(url: URL) -> [String: Any] {
           let bitmap = NSBitmapImageRep(data: tiff),
           let cg = bitmap.cgImage
     else {
-        return ["file": url.lastPathComponent, "width": 0, "height": 0, "faces": [], "humans": []]
+        return ["file": url.lastPathComponent, "width": 0, "height": 0, "faces": [], "humans": [], "hands": []]
     }
     let width = Double(cg.width)
     let height = Double(cg.height)
@@ -45,12 +45,38 @@ func detect(url: URL) -> [String: Any] {
 
     let faceReq = VNDetectFaceLandmarksRequest()
     let bodyReq = VNDetectHumanRectanglesRequest()
+    let handReq = VNDetectHumanHandPoseRequest()
+    handReq.maximumHandCount = 4
     let handler = VNImageRequestHandler(cgImage: cg, orientation: .up, options: [:])
     do {
-        try handler.perform([faceReq, bodyReq])
+        try handler.perform([faceReq, bodyReq, handReq])
     } catch {
-        return ["file": url.lastPathComponent, "width": width, "height": height, "faces": [], "humans": []]
+        return ["file": url.lastPathComponent, "width": width, "height": height, "faces": [], "humans": [], "hands": []]
     }
+    var hands: [[String: Double]] = []
+    for obs in handReq.results ?? [] {
+        guard let pts = try? obs.recognizedPoints(.all) else { continue }
+        var xs: [Double] = []
+        var ys: [Double] = []
+        for (_, point) in pts {
+            if point.confidence < 0.3 { continue }
+            xs.append(Double(point.location.x) * width)
+            ys.append((1.0 - Double(point.location.y)) * height)
+        }
+        if xs.count < 4 { continue }
+        let minX = xs.min() ?? 0
+        let maxX = xs.max() ?? 0
+        let minY = ys.min() ?? 0
+        let maxY = ys.max() ?? 0
+        hands.append([
+            "x": minX,
+            "y": minY,
+            "w": max(8, maxX - minX),
+            "h": max(8, maxY - minY),
+            "conf": Double(obs.confidence),
+        ])
+    }
+    hands.sort { ($0["w"]! * $0["h"]!) > ($1["w"]! * $1["h"]!) }
     let faces: [[String: Double]] = (faceReq.results ?? []).map { obs in
         let r = obs.boundingBox
         let marks = obs.landmarks
@@ -73,6 +99,7 @@ func detect(url: URL) -> [String: Any] {
         "height": height,
         "faces": faces,
         "humans": boxes(from: bodyReq.results ?? []),
+        "hands": hands,
     ]
 }
 

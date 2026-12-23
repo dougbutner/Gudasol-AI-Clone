@@ -1,7 +1,7 @@
 """Rank transcript windows before a short is cut.
 
 One Gemini call per source, cached in clip_picks. That call also returns the
-opening lines (cloud and ask). A window with no course and no density is not
+opening lines (cloud and ask) and the thumbnail words. A window with no course and no density is not
 cut. The Clip_Picks sheet can mark a row pick or skip.
 """
 
@@ -144,6 +144,9 @@ def parse_rank(text: str) -> list[dict[str, Any]] | None:
                 got = hooks.lines_for(blob.get(name), name)
                 if got:
                     packed[name] = got
+            got = hooks.lines_for(blob.get("thumb"), "cloud")
+            if got:
+                packed["thumb"] = got
         elif isinstance(blob, list):
             got = hooks.lines_for(blob, "cloud")
             if got:

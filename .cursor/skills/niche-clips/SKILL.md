@@ -96,7 +96,17 @@ fractal, the effect pair, or the edge, and swaps the others, so a look
 holds for a short stretch. When the words name water, leaf, stone, sky,
 fire, or flower, that nature still joins the beat.
 
-Layouts under test: `full`, `main-bottom`, `cutaway`.
+Layouts under test: `full`, `art-top`, `art-bottom`, `art-frame`.
+
+A dual layout never overlays art on the speaker and never covers the fractal. The source is scaled to the short’s full width and kept at the height that scale produces. That is the most vertical the picture can take without a further zoom or crop. The leftover height is fractal (and sacred) art, fully visible.
+
+- `art-top` — art above, fitted video below.
+- `art-bottom` — fitted video above, art below.
+- `art-frame` — art above and below, fitted video in the middle. Letterbox uses this same stack, so the art is a frame around the picture instead of a sheet the picture sits on.
+
+`main-bottom` still renders as `art-top`. `cutaway` still renders as `art-bottom`. If the source already fills 9:16 at full width, a dual layout falls back to the face crop. Captions sit in the art band. The opening two seconds stay a full-frame slice of this same video.
+
+Each short also writes a thumbnail jpg beside the mp4. Follow `.cursor/skills/thumbnails/SKILL.md`: a frame with the face and the hands, plus two to four surprising words. After the YouTube upload, that jpg is set as the custom thumbnail.
 
 ## Effects (second arm)
 

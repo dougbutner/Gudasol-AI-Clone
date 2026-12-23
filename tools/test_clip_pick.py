@@ -73,6 +73,17 @@ class ClipPickTests(unittest.TestCase):
         self.assertEqual(rows[0]["lines"]["ask"][0], "WHERE")
         self.assertTrue(rows[0]["lines"]["ask"][-1].endswith("?"))
 
+    def test_parse_rank_keeps_thumbnail_words(self) -> None:
+        text = (
+            '{"picks":[{"start":20,"end":60,"score":88,"course":"G210","density":"2",'
+            '"why":"Chi in the hands.","lines":{"cloud":["ONE","PUMP"],'
+            '"ask":["WHERE","CHI"],"thumb":["HANDS","HOLD","CHI"]}}]}'
+        )
+        rows = clip_pick.parse_rank(text)
+        self.assertIsNotNone(rows)
+        assert rows is not None
+        self.assertEqual(rows[0]["lines"]["thumb"], ["HANDS", "HOLD", "CHI"])
+
     def test_written_lines_replace_the_word_cloud(self) -> None:
         words, spot = hooks.phrase(
             "chi chi chi chi energy body field hands",
